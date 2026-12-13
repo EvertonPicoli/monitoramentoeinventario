@@ -426,7 +426,7 @@ export function DeviceDetailPage() {
         showSymbol: false,
         lineStyle: { width: 2, color },
         areaStyle: { opacity: 0.12, color },
-        data: points.map((p) => p.value),
+        data: points.map((p) => p.value ?? (p as TelemetryPoint & { avgValue?: number | null }).avgValue ?? null),
       },
     ],
   });
@@ -458,7 +458,10 @@ export function DeviceDetailPage() {
   }
 
   const envelope = detailQuery.data;
-  const device = envelope.device;
+  const device = envelope.device ?? (envelope as unknown as DeviceDetail);
+  if (!device) {
+    return <LoadingState message="Carregando detalhes do equipamento..." />;
+  }
   const agent = envelope.agent;
   const posture = envelope.latestSecurityPosture;
   const healthScore =
@@ -852,7 +855,7 @@ export function DeviceDetailPage() {
                             {session.clientIpAddress || '—'}
                           </td>
                           <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                            {session.framesRelayed.toLocaleString('pt-BR')} / {session.inputEventsRelayed.toLocaleString('pt-BR')}
+                            {(session.framesRelayed ?? 0).toLocaleString('pt-BR')} / {(session.inputEventsRelayed ?? 0).toLocaleString('pt-BR')}
                           </td>
                           <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">
                             {session.endReason || '—'}

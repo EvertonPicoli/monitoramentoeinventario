@@ -162,9 +162,9 @@ export function RemoteAccessPage() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isCanvasFocused, setIsCanvasFocused] = useState<boolean>(false);
 
-  // Busca dados básicos do equipamento para cabeçalho e fallback
+  // Busca dados básicos do equipamento para cabeçalho e fallback (chave isolada para não conflitar com DeviceDetailEnvelope)
   const deviceQuery = useQuery({
-    queryKey: ['device-detail', id],
+    queryKey: ['remote-device-info', id],
     queryFn: async (): Promise<DeviceDetail> => {
       const raw = await api.get<DeviceDetailEnvelope | DeviceDetail>(`/api/v1/devices/${id}`);
       return raw && typeof raw === 'object' && 'device' in raw && raw.device
