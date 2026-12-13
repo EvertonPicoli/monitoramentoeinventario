@@ -1,5 +1,7 @@
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using InfraWatch.Agent.Core.Abstractions;
@@ -91,7 +93,106 @@ public sealed class DpapiCredentialStore : ICredentialStore
 
         var tempPath = _credentialFilePath + ".tmp";
         await File.WriteAllBytesAsync(tempPath, payload, cancellationToken);
+        TryApplyRestrictiveFileAcl(tempPath);
         File.Move(tempPath, _credentialFilePath, overwrite: true);
+        TryApplyRestrictiveFileAcl(_credentialFilePath);
+        TryApplyRestrictiveDirectoryAcl(Path.GetDirectoryName(_credentialFilePath));
+    }
+
+    private void TryApplyRestrictiveFileAcl(string filePath)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var fileInfo = new FileInfo(filePath);
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                systemSid,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                adminsSid,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            var currentUserSid = currentIdentity.User;
+            if (currentUserSid is not null && !currentUserSid.Equals(systemSid))
+            {
+                var principal = new WindowsPrincipal(currentIdentity);
+                if (!principal.IsInRole(WindowsBuiltInRole.Administrator))
+                {
+                    // Em testes locais / desenvolvimento sem elevação, mantém acesso ao próprio usuário dono do processo
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        currentUserSid,
+                        FileSystemRights.FullControl,
+                        AccessControlType.Allow));
+                }
+            }
+
+            fileInfo.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PrivilegeNotHeldException or PlatformNotSupportedException or IOException)
+        {
+            _logger.LogDebug(ex, "Não foi possível aplicar ACL restritiva no arquivo de credenciais {Path} (fallback gracioso).", filePath);
+        }
+    }
+
+    private void TryApplyRestrictiveDirectoryAcl(string? directoryPath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+        {
+            return;
+        }
+
+        try
+        {
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(currentIdentity);
+            var isSystem = currentIdentity.User?.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) == true;
+            if (!isSystem && !principal.IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                // Evita restringir diretório de usuário/temp sem privilégios administrativos
+                return;
+            }
+
+            var dirInfo = new DirectoryInfo(directoryPath);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                systemSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                adminsSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+
+            dirInfo.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PrivilegeNotHeldException or PlatformNotSupportedException or IOException)
+        {
+            _logger.LogDebug(ex, "Não foi possível aplicar ACL restritiva no diretório de credenciais {Path} (fallback gracioso).", directoryPath);
+        }
     }
 
     public Task ClearAsync(CancellationToken cancellationToken = default)

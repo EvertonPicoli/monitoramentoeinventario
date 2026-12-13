@@ -10,7 +10,10 @@ import { getAccessToken, getApiBaseUrl } from '@/lib/api';
 
 export type RealtimeStatus = 'connected' | 'reconnecting' | 'disconnected';
 
-export function useTelemetryHub(enabled: boolean): {
+export function useTelemetryHub(
+  enabled: boolean,
+  tenantId?: string | null
+): {
   status: RealtimeStatus;
   lastEventAt: Date | null;
 } {
@@ -75,6 +78,7 @@ export function useTelemetryHub(enabled: boolean): {
     connection.on('HardwareChangeDetected', () => {
       touch();
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['changes'] });
       void queryClient.invalidateQueries({ queryKey: ['hardware-changes'] });
       void queryClient.invalidateQueries({ queryKey: ['inventory'] });
     });
@@ -85,8 +89,21 @@ export function useTelemetryHub(enabled: boolean): {
       void queryClient.invalidateQueries({ queryKey: ['device-detail'] });
     });
 
+    const joinTenant = async () => {
+      if (tenantId && connection.state === HubConnectionState.Connected) {
+        try {
+          await connection.invoke('JoinTenantGroup', tenantId);
+        } catch {
+          // ignora falha ao ingressar no grupo do tenant
+        }
+      }
+    };
+
     connection.onreconnecting(() => setStatus('reconnecting'));
-    connection.onreconnected(() => setStatus('connected'));
+    connection.onreconnected(() => {
+      setStatus('connected');
+      void joinTenant();
+    });
     connection.onclose(() => setStatus('disconnected'));
 
     let cancelled = false;
@@ -97,6 +114,7 @@ export function useTelemetryHub(enabled: boolean): {
         await connection.start();
         if (!cancelled && connection.state === HubConnectionState.Connected) {
           setStatus('connected');
+          await joinTenant();
         }
       } catch {
         if (!cancelled) {
@@ -111,7 +129,7 @@ export function useTelemetryHub(enabled: boolean): {
       cancelled = true;
       void connection.stop();
     };
-  }, [enabled, queryClient]);
+  }, [enabled, tenantId, queryClient]);
 
   return { status, lastEventAt };
 }

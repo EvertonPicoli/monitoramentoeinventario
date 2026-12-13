@@ -11,10 +11,11 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState
 import type { Company, EnrollmentTokenResponse } from '@/types/api';
 
 const companySchema = z.object({
-  name: z.string().min(2, 'Informe a razão social ou nome da empresa.'),
-  tradeName: z.string().optional(),
-  document: z.string().optional(),
-  code: z.string().optional(),
+  name: z.string().min(2, 'Informe o nome da empresa.'),
+  legalName: z.string().optional(),
+  taxId: z.string().optional(),
+  contactEmail: z.string().email('E-mail inválido.').optional().or(z.literal('')),
+  contactPhone: z.string().optional(),
 });
 
 type CompanyFormValues = z.infer<typeof companySchema>;
@@ -28,6 +29,8 @@ export function CompaniesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [expiresInHours, setExpiresInHours] = useState(24);
   const [maxUses, setMaxUses] = useState(10);
+  const [tokenSiteId, setTokenSiteId] = useState('');
+  const [tokenDescription, setTokenDescription] = useState('');
 
   const companiesQuery = useQuery({
     queryKey: ['companies'],
@@ -37,13 +40,31 @@ export function CompaniesPage() {
     },
   });
 
+  const companySitesQuery = useQuery({
+    queryKey: ['company-sites', tokenModalCompany?.id],
+    queryFn: async () => {
+      const res = await api.get<Array<{ id: string; name: string }>>(
+        `/api/v1/companies/${tokenModalCompany!.id}/sites`
+      );
+      return Array.isArray(res) ? res : [];
+    },
+    enabled: Boolean(tokenModalCompany?.id),
+  });
+
   const form = useForm<CompanyFormValues>({
     resolver: zodResolver(companySchema),
-    defaultValues: { name: '', tradeName: '', document: '', code: '' },
+    defaultValues: { name: '', legalName: '', taxId: '', contactEmail: '', contactPhone: '' },
   });
 
   const createMutation = useMutation({
-    mutationFn: (payload: CompanyFormValues) => api.post<Company>('/api/v1/companies', payload),
+    mutationFn: (payload: CompanyFormValues) =>
+      api.post<Company>('/api/v1/companies', {
+        name: payload.name,
+        legalName: payload.legalName || undefined,
+        taxId: payload.taxId || undefined,
+        contactEmail: payload.contactEmail || undefined,
+        contactPhone: payload.contactPhone || undefined,
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['companies'] });
       form.reset();
@@ -58,7 +79,9 @@ export function CompaniesPage() {
   const generateTokenMutation = useMutation({
     mutationFn: (companyId: string) =>
       api.post<EnrollmentTokenResponse>(`/api/v1/companies/${companyId}/enrollment-tokens`, {
-        expiresInHours,
+        siteId: tokenSiteId || null,
+        description: tokenDescription.trim() || undefined,
+        expiresInMinutes: Math.max(5, Math.min(43200, Math.round(expiresInHours * 60))),
         maxUses,
       }),
     onSuccess: (data) => {
@@ -81,9 +104,10 @@ export function CompaniesPage() {
   };
 
   const serverUrl = getApiBaseUrl() || window.location.origin;
+  const plainTokenValue = generatedToken?.plainToken || generatedToken?.token || '';
   const powershellCommand = generatedToken
     ? generatedToken.installCommand ||
-      `msiexec /i InfraWatch.Agent.msi /qn SERVER_URL="${serverUrl}" ENROLLMENT_TOKEN="${generatedToken.token}"`
+      `msiexec /i InfraWatch.Agent.msi /qn SERVER_URL="${serverUrl}" ENROLLMENT_TOKEN="${plainTokenValue}"`
     : '';
 
   if (companiesQuery.isLoading) return <LoadingState message="Carregando empresas..." />;
@@ -134,8 +158,8 @@ export function CompaniesPage() {
                     </div>
                     <div>
                       <h3 className="font-semibold text-slate-900 dark:text-white">{company.name}</h3>
-                      {company.tradeName && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400">{company.tradeName}</p>
+                      {company.legalName && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{company.legalName}</p>
                       )}
                     </div>
                   </div>
@@ -154,25 +178,25 @@ export function CompaniesPage() {
                   <div>
                     <dt className="text-slate-500 dark:text-slate-400">Documento / CNPJ</dt>
                     <dd className="mt-0.5 font-mono font-medium text-slate-800 dark:text-slate-200">
-                      {company.document || '—'}
+                      {company.taxId || '—'}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500 dark:text-slate-400">Código</dt>
-                    <dd className="mt-0.5 font-mono font-medium text-slate-800 dark:text-slate-200">
-                      {company.code || '—'}
+                    <dt className="text-slate-500 dark:text-slate-400">Setores</dt>
+                    <dd className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums dark:text-white">
+                      {company.departmentsCount ?? 0}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-slate-500 dark:text-slate-400">Equipamentos</dt>
                     <dd className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums dark:text-white">
-                      {company.deviceCount ?? 0}
+                      {company.devicesCount ?? 0}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-slate-500 dark:text-slate-400">Unidades</dt>
                     <dd className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums dark:text-white">
-                      {company.siteCount ?? 0}
+                      {company.sitesCount ?? 0}
                     </dd>
                   </div>
                 </dl>
@@ -187,6 +211,8 @@ export function CompaniesPage() {
                   onClick={() => {
                     setTokenModalCompany(company);
                     setGeneratedToken(null);
+                    setTokenSiteId('');
+                    setTokenDescription('');
                     setFormError(null);
                   }}
                   className="iw-btn-secondary px-3 py-1.5 text-xs"
@@ -217,25 +243,31 @@ export function CompaniesPage() {
             </div>
           )}
           <div>
-            <label className="iw-label">Razão Social / Nome</label>
-            <input className="iw-input" placeholder="Ex.: Innova Tecnologia S.A." {...form.register('name')} />
+            <label className="iw-label">Nome da Empresa</label>
+            <input className="iw-input" placeholder="Ex.: Innova Tecnologia" {...form.register('name')} />
             {form.formState.errors.name && (
               <p className="mt-1 text-xs text-red-600">{form.formState.errors.name.message}</p>
             )}
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="iw-label">Nome Fantasia</label>
-              <input className="iw-input" placeholder="Innova Tech" {...form.register('tradeName')} />
+              <label className="iw-label">Razão Social</label>
+              <input className="iw-input" placeholder="Innova Tecnologia S.A." {...form.register('legalName')} />
             </div>
             <div>
               <label className="iw-label">CNPJ</label>
-              <input className="iw-input font-mono" placeholder="00.000.000/0001-00" {...form.register('document')} />
+              <input className="iw-input font-mono" placeholder="00.000.000/0001-00" {...form.register('taxId')} />
             </div>
           </div>
-          <div>
-            <label className="iw-label">Código Interno</label>
-            <input className="iw-input font-mono" placeholder="INNOVA-MTZ" {...form.register('code')} />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="iw-label">E-mail de Contato</label>
+              <input className="iw-input" type="email" placeholder="ti@empresa.com.br" {...form.register('contactEmail')} />
+            </div>
+            <div>
+              <label className="iw-label">Telefone</label>
+              <input className="iw-input" placeholder="(11) 99999-0000" {...form.register('contactPhone')} />
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setCreateOpen(false)} className="iw-btn-secondary">
@@ -270,6 +302,33 @@ export function CompaniesPage() {
                 {formError}
               </div>
             )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="iw-label">Unidade (opcional)</label>
+                <select
+                  value={tokenSiteId}
+                  onChange={(e) => setTokenSiteId(e.target.value)}
+                  className="iw-input"
+                >
+                  <option value="">Sem vínculo específico</option>
+                  {(companySitesQuery.data ?? []).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="iw-label">Descrição (opcional)</label>
+                <input
+                  type="text"
+                  placeholder="Ex.: Lote Notebooks Financeiro"
+                  value={tokenDescription}
+                  onChange={(e) => setTokenDescription(e.target.value)}
+                  className="iw-input"
+                />
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="iw-label">Validade (horas)</label>
@@ -324,11 +383,11 @@ export function CompaniesPage() {
               <label className="iw-label">Token de Cadastramento</label>
               <div className="flex items-center gap-2">
                 <code className="flex-1 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 px-3 py-2.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  {generatedToken.token}
+                  {plainTokenValue}
                 </code>
                 <button
                   type="button"
-                  onClick={() => void copyText(generatedToken.token, 'token')}
+                  onClick={() => void copyText(plainTokenValue, 'token')}
                   className="iw-btn-secondary shrink-0"
                 >
                   {copiedField === 'token' ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}

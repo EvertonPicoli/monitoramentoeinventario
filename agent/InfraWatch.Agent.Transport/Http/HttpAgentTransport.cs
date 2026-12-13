@@ -323,11 +323,12 @@ public sealed class HttpAgentTransport : IAgentTransport
             statusCode: response.StatusCode);
     }
 
-    public static HttpClientHandler CreateSecureHandler(AgentOptions options)
+    public static HttpClientHandler CreateSecureHandler(AgentOptions options, bool allowAutoRedirect = false)
     {
         var handler = new HttpClientHandler
         {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            AllowAutoRedirect = allowAutoRedirect
         };
 
         if (options.AllowInsecureTlsForLocalDev)

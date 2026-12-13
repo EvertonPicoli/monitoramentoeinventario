@@ -5,65 +5,90 @@ import { useAuth } from '@/contexts/AuthContext';
 
 interface ReportDefinition {
   id: string;
+  type: 'inventory' | 'changes' | 'health' | 'alerts' | 'disks' | 'warranties' | 'security' | 'software';
   title: string;
   description: string;
-  endpoint: string;
 }
 
 const REPORTS: ReportDefinition[] = [
   {
-    id: 'devices-health',
-    title: 'Saúde e Disponibilidade de Equipamentos',
-    description: 'Lista completa de equipamentos, status atual, saúde 0-100, CPU, memória, disco e versão do agente.',
-    endpoint: '/api/v1/reports/devices',
-  },
-  {
-    id: 'inventory-official',
+    id: 'inventory',
+    type: 'inventory',
     title: 'Inventário Patrimonial Oficial',
-    description: 'Consolidação de ativos, números de patrimônio, notas fiscais, centros de custo, garantias e componentes aprovados.',
-    endpoint: '/api/v1/reports/inventory',
+    description: 'Consolidação de ativos, números de patrimônio, fabricante, modelo, serial, IP e status.',
   },
   {
-    id: 'hardware-changes',
+    id: 'changes',
+    type: 'changes',
     title: 'Auditoria de Alterações de Hardware',
     description: 'Histórico completo de alterações detectadas, aprovadas e contestadas com justificativas e responsáveis.',
-    endpoint: '/api/v1/reports/hardware-changes',
   },
   {
-    id: 'alerts-incidents',
+    id: 'health',
+    type: 'health',
+    title: 'Saúde e Disponibilidade de Equipamentos',
+    description: 'Lista completa de equipamentos, status atual, saúde 0-100, conformidade, CPU, memória e disco.',
+  },
+  {
+    id: 'alerts',
+    type: 'alerts',
     title: 'Incidentes e Alertas Operacionais',
-    description: 'Relatório de alertas disparados, tempos de reconhecimento/resolução e severidades por empresa.',
-    endpoint: '/api/v1/reports/alerts',
+    description: 'Relatório de alertas disparados, severidades, status e histórico de resolução por empresa.',
   },
   {
-    id: 'software-catalog',
+    id: 'disks',
+    type: 'disks',
+    title: 'Saúde de Discos e Armazenamento (SMART)',
+    description: 'Diagnóstico de discos físicos, uso de espaço, temperatura e alertas preventivos de falha.',
+  },
+  {
+    id: 'warranties',
+    type: 'warranties',
+    title: 'Vigência de Garantias',
+    description: 'Ativos com garantia ativa, vencendo nos próximos 30/90 dias ou expiradas.',
+  },
+  {
+    id: 'security',
+    type: 'security',
+    title: 'Postura de Segurança de Endpoints',
+    description: 'Status de antivírus/EDR, Firewall Windows, BitLocker, TPM e Secure Boot do parque.',
+  },
+  {
+    id: 'software',
+    type: 'software',
     title: 'Inventário de Softwares Instalados',
     description: 'Catálogo de softwares, versões e fornecedores para conformidade e licenciamento.',
-    endpoint: '/api/v1/reports/software',
-  },
-  {
-    id: 'warranties-status',
-    title: 'Vigência de Garantias',
-    description: 'Ativos com garantia ativa, vencendo nos próximos 90 dias ou expiradas.',
-    endpoint: '/api/v1/reports/warranties',
   },
 ];
+
+type ReportFormat = 'csv' | 'excel' | 'html';
+
+const FORMAT_EXTENSION: Record<ReportFormat, string> = {
+  csv: 'csv',
+  excel: 'xls',
+  html: 'html',
+};
 
 export function ReportsPage() {
   const { selectedCompanyId } = useAuth();
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleDownload = async (report: ReportDefinition, format: 'csv' | 'xlsx' | 'html') => {
+  const handleDownload = async (report: ReportDefinition, format: ReportFormat) => {
     const key = `${report.id}-${format}`;
     setDownloadingKey(key);
     setErrorMsg(null);
     try {
       const dateStr = new Date().toISOString().slice(0, 10);
-      await downloadFile(report.endpoint, `infrawatch-${report.id}-${dateStr}.${format}`, {
-        format,
-        companyId: selectedCompanyId || undefined,
-      });
+      const ext = FORMAT_EXTENSION[format];
+      await downloadFile(
+        `/api/v1/reports/${report.type}`,
+        `infrawatch-${report.type}-${dateStr}.${ext}`,
+        {
+          format,
+          companyId: selectedCompanyId || undefined,
+        }
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
@@ -82,7 +107,7 @@ export function ReportsPage() {
           Relatórios Corporativos
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Exporte relatórios gerenciais e de auditoria em CSV, Excel (XLSX) ou HTML pronto para impressão/PDF.
+          Exporte relatórios gerenciais e de auditoria em CSV, Excel ou HTML pronto para impressão/PDF.
         </p>
       </div>
 
@@ -118,11 +143,11 @@ export function ReportsPage() {
               <button
                 type="button"
                 disabled={downloadingKey !== null}
-                onClick={() => void handleDownload(rep, 'xlsx')}
+                onClick={() => void handleDownload(rep, 'excel')}
                 className="iw-btn-secondary px-3 py-1.5 text-xs"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
-                {downloadingKey === `${rep.id}-xlsx` ? 'Gerando...' : 'Excel (.xlsx)'}
+                {downloadingKey === `${rep.id}-excel` ? 'Gerando...' : 'Excel (.xls)'}
               </button>
               <button
                 type="button"

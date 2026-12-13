@@ -23,7 +23,11 @@ public static class InfraWatchServiceCollectionExtensions
         services.Configure<WorkerOptions>(configuration.GetSection(WorkerOptions.SectionName));
 
         services.AddHttpContextAccessor();
-        services.AddHttpClient("WebhookClient");
+        services.AddHttpClient("WebhookClient")
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false
+            });
         services.AddHttpClient("AiClient");
 
         services.AddScoped<ITenantContext, TenantContext>();

@@ -17,7 +17,8 @@ namespace InfraWatch.Agent.Services;
 [SupportedOSPlatform("windows")]
 public sealed class AgentOrchestrationService
 {
-    private const string BootstrapFileName = "bootstrap.pending.json";
+    private const string BootstrapIniFileName = "bootstrap.ini";
+    private const string BootstrapJsonFileName = "bootstrap.pending.json";
     private const string BookmarkPrefix = "event_bookmark:";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -506,38 +507,115 @@ public sealed class AgentOrchestrationService
 
     private async Task TryConsumeBootstrapFileAsync(CancellationToken cancellationToken)
     {
-        var bootstrapPath = Path.Combine(_options.DataDirectory, BootstrapFileName);
-        if (!File.Exists(bootstrapPath))
+        // 1. Formato nativo seguro gerado pelo MSI via WiX <IniFile> (bootstrap.ini)
+        var bootstrapIniPath = Path.Combine(_options.DataDirectory, BootstrapIniFileName);
+        if (File.Exists(bootstrapIniPath))
         {
-            return;
-        }
-
-        try
-        {
-            var json = await File.ReadAllTextAsync(bootstrapPath, cancellationToken);
-            var bootstrap = JsonSerializer.Deserialize<BootstrapPayload>(json, JsonOptions);
-            if (bootstrap is not null)
+            try
             {
-                if (!string.IsNullOrWhiteSpace(bootstrap.ServerUrl))
+                var content = await File.ReadAllTextAsync(bootstrapIniPath, cancellationToken);
+                var (serverUrl, enrollmentToken) = ParseBootstrapIni(content);
+                if (!string.IsNullOrWhiteSpace(serverUrl))
                 {
-                    _options.ServerUrl = bootstrap.ServerUrl.TrimEnd('/');
+                    _options.ServerUrl = serverUrl.TrimEnd('/');
                 }
-                if (!string.IsNullOrWhiteSpace(bootstrap.EnrollmentToken))
+                if (!string.IsNullOrWhiteSpace(enrollmentToken))
                 {
-                    _options.EnrollmentToken = bootstrap.EnrollmentToken.Trim();
+                    _options.EnrollmentToken = enrollmentToken.Trim();
                 }
             }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao ler arquivo de bootstrap INI em {Path}.", bootstrapIniPath);
+            }
+            finally
+            {
+                // Remove imediatamente o arquivo de bootstrap para nunca manter token em disco
+                try { File.Delete(bootstrapIniPath); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Não foi possível remover arquivo de bootstrap {Path}.", bootstrapIniPath); }
+            }
         }
-        catch (Exception ex)
+
+        // 2. Compatibilidade com bootstrap.pending.json (também removido imediatamente após consumo)
+        var bootstrapJsonPath = Path.Combine(_options.DataDirectory, BootstrapJsonFileName);
+        if (File.Exists(bootstrapJsonPath))
         {
-            _logger.LogWarning(ex, "Falha ao ler arquivo de bootstrap em {Path}.", bootstrapPath);
+            try
+            {
+                var json = await File.ReadAllTextAsync(bootstrapJsonPath, cancellationToken);
+                var bootstrap = JsonSerializer.Deserialize<BootstrapPayload>(json, JsonOptions);
+                if (bootstrap is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(bootstrap.ServerUrl))
+                    {
+                        _options.ServerUrl = bootstrap.ServerUrl.TrimEnd('/');
+                    }
+                    if (!string.IsNullOrWhiteSpace(bootstrap.EnrollmentToken))
+                    {
+                        _options.EnrollmentToken = bootstrap.EnrollmentToken.Trim();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao ler arquivo de bootstrap JSON em {Path}.", bootstrapJsonPath);
+            }
+            finally
+            {
+                try { File.Delete(bootstrapJsonPath); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Não foi possível remover arquivo de bootstrap {Path}.", bootstrapJsonPath); }
+            }
         }
-        finally
+    }
+
+    public static (string? ServerUrl, string? EnrollmentToken) ParseBootstrapIni(string content)
+    {
+        string? serverUrl = null;
+        string? enrollmentToken = null;
+        var inBootstrapSection = false;
+
+        using var reader = new StringReader(content);
+        string? rawLine;
+        while ((rawLine = reader.ReadLine()) is not null)
         {
-            // Remove imediatamente o arquivo de bootstrap para nunca manter token em disco
-            try { File.Delete(bootstrapPath); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Não foi possível remover arquivo de bootstrap {Path}.", bootstrapPath); }
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            if (line.StartsWith('[') && line.EndsWith(']'))
+            {
+                var sectionName = line[1..^1].Trim();
+                inBootstrapSection = sectionName.Equals("Bootstrap", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (!inBootstrapSection)
+            {
+                continue;
+            }
+
+            var separatorIdx = line.IndexOf('=');
+            if (separatorIdx <= 0)
+            {
+                continue;
+            }
+
+            var key = line[..separatorIdx].Trim();
+            var value = line[(separatorIdx + 1)..].Trim();
+
+            if (key.Equals("ServerUrl", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
+            {
+                serverUrl = value;
+            }
+            else if (key.Equals("EnrollmentToken", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
+            {
+                enrollmentToken = value;
+            }
         }
+
+        return (serverUrl, enrollmentToken);
     }
 
     private void ApplyRemoteConfiguration(AgentConfigurationResponse config)

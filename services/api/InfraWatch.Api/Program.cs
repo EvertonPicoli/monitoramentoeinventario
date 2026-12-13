@@ -15,6 +15,7 @@ using Microsoft.OpenApi.Models;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddInfraWatchCore(builder.Configuration, builder.Environment);
+builder.Services.AddRequestDecompression();
 
 builder.Services.AddControllers()
     .AddJsonOptions(opts =>
@@ -171,7 +172,7 @@ app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
 
-if (app.Environment.IsDevelopment() || builder.Configuration.GetValue("Swagger:Enabled", true))
+if (builder.Configuration.GetValue("Swagger:Enabled", app.Environment.IsDevelopment()))
 {
     app.UseSwagger();
     app.UseSwaggerUI(c =>
@@ -182,6 +183,7 @@ if (app.Environment.IsDevelopment() || builder.Configuration.GetValue("Swagger:E
 }
 
 app.UseCors("InfraWatchCors");
+app.UseRequestDecompression();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseMiddleware<TenantContextMiddleware>();

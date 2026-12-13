@@ -16,11 +16,11 @@ const loginSchema = z.object({
 
 const bootstrapSchema = z
   .object({
+    organizationName: z.string().min(2, 'Informe o nome da organização principal.'),
     fullName: z.string().min(3, 'Informe o nome completo.'),
     email: z.string().email('Informe um e-mail válido.'),
-    password: z.string().min(8, 'A senha inicial deve ter ao menos 8 caracteres.'),
-    confirmPassword: z.string().min(8, 'Confirme a senha.'),
-    companyName: z.string().min(2, 'Informe o nome da empresa principal.').optional(),
+    password: z.string().min(10, 'A senha inicial deve ter ao menos 10 caracteres.'),
+    confirmPassword: z.string().min(10, 'Confirme a senha (mínimo 10 caracteres).'),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'As senhas não coincidem.',
@@ -48,10 +48,11 @@ export function LoginPage() {
 
   const bootstrapForm = useForm<BootstrapFormValues>({
     resolver: zodResolver(bootstrapSchema),
-    defaultValues: { fullName: '', email: '', password: '', confirmPassword: '', companyName: '' },
+    defaultValues: { organizationName: '', fullName: '', email: '', password: '', confirmPassword: '' },
   });
 
-  const isBootstrapMode = authStatusQuery.data?.hasAdmin === false;
+  const isBootstrapMode =
+    authStatusQuery.data?.hasAdminUser === false || authStatusQuery.data?.hasAdmin === false;
 
   const onLoginSubmit = async (values: LoginFormValues) => {
     setSubmitError(null);
@@ -74,10 +75,10 @@ export function LoginPage() {
       const response = await api.post<AuthResponse>(
         '/api/v1/auth/bootstrap-admin',
         {
+          organizationName: values.organizationName,
           fullName: values.fullName,
           email: values.email,
           password: values.password,
-          companyName: values.companyName || undefined,
         },
         { skipAuthRedirect: true }
       );
@@ -169,16 +170,21 @@ export function LoginPage() {
                   </div>
 
                   <div>
-                    <label htmlFor="companyName" className="iw-label">
-                      Empresa principal (opcional)
+                    <label htmlFor="organizationName" className="iw-label">
+                      Nome da organização / empresa principal
                     </label>
                     <input
-                      id="companyName"
+                      id="organizationName"
                       type="text"
                       className="iw-input"
                       placeholder="Ex.: Matriz Tecnologia Ltda"
-                      {...bootstrapForm.register('companyName')}
+                      {...bootstrapForm.register('organizationName')}
                     />
+                    {bootstrapForm.formState.errors.organizationName && (
+                      <p className="mt-1 text-xs text-red-600">
+                        {bootstrapForm.formState.errors.organizationName.message}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -207,7 +213,7 @@ export function LoginPage() {
                       type="password"
                       autoComplete="new-password"
                       className="iw-input"
-                      placeholder="Mínimo 8 caracteres"
+                      placeholder="Mínimo 10 caracteres"
                       {...bootstrapForm.register('password')}
                     />
                     {bootstrapForm.formState.errors.password && (

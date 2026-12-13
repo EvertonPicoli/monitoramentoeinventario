@@ -82,7 +82,7 @@ export function DevicesPage() {
                 {d.displayName || d.hostname}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {d.companyName || '—'} {d.siteName ? `· ${d.siteName}` : ''}
+                {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
               </p>
             </button>
           );
@@ -92,19 +92,25 @@ export function DevicesPage() {
         header: 'Status',
         cell: (info) => <DeviceStatusBadge status={info.getValue()} />,
       }),
-      columnHelper.accessor('healthScore', {
+      columnHelper.accessor((row) => row.lastHealthScore ?? row.healthScore ?? null, {
+        id: 'lastHealthScore',
         header: 'Saúde',
-        cell: (info) => (
-          <span className={cn('font-mono text-sm font-bold tabular-nums', healthScoreColor(info.getValue()))}>
-            {info.getValue()}/100
-          </span>
-        ),
+        cell: (info) => {
+          const score = info.getValue();
+          return (
+            <span className={cn('font-mono text-sm font-bold tabular-nums', healthScoreColor(score ?? 100))}>
+              {score != null ? `${score}/100` : '—'}
+            </span>
+          );
+        },
       }),
-      columnHelper.accessor('cpuUsagePercent', {
+      columnHelper.accessor((row) => row.lastCpuUsagePercent ?? row.cpuUsagePercent ?? null, {
+        id: 'lastCpuUsagePercent',
         header: 'CPU',
         cell: (info) => <span className="font-mono text-xs tabular-nums">{formatPercent(info.getValue())}</span>,
       }),
-      columnHelper.accessor('memoryUsagePercent', {
+      columnHelper.accessor((row) => row.lastMemoryUsagePercent ?? row.memoryUsagePercent ?? null, {
+        id: 'lastMemoryUsagePercent',
         header: 'Memória',
         cell: (info) => <span className="font-mono text-xs tabular-nums">{formatPercent(info.getValue())}</span>,
       }),
@@ -128,11 +134,13 @@ export function DevicesPage() {
           );
         },
       }),
-      columnHelper.accessor('diskUsagePercent', {
+      columnHelper.accessor((row) => row.lastHighestDiskUsagePercent ?? row.diskUsagePercent ?? null, {
+        id: 'lastHighestDiskUsagePercent',
         header: 'Disco',
         cell: (info) => <span className="font-mono text-xs tabular-nums">{formatPercent(info.getValue())}</span>,
       }),
-      columnHelper.accessor('openAlertsCount', {
+      columnHelper.accessor((row) => row.openAlertsCount ?? 0, {
+        id: 'openAlertsCount',
         header: 'Alertas',
         cell: (info) => {
           const count = info.getValue();
@@ -151,7 +159,8 @@ export function DevicesPage() {
           );
         },
       }),
-      columnHelper.accessor('pendingChangesCount', {
+      columnHelper.accessor((row) => row.pendingChangesCount ?? 0, {
+        id: 'pendingChangesCount',
         header: 'Alterações',
         cell: (info) => {
           const count = info.getValue();
@@ -170,7 +179,8 @@ export function DevicesPage() {
           );
         },
       }),
-      columnHelper.accessor('lastSeenUtc', {
+      columnHelper.accessor((row) => row.lastSeenAtUtc ?? row.lastSeenUtc ?? null, {
+        id: 'lastSeenAtUtc',
         header: 'Última Comunicação',
         cell: (info) => (
           <span className="text-xs text-slate-600 dark:text-slate-400">
@@ -178,8 +188,9 @@ export function DevicesPage() {
           </span>
         ),
       }),
-      columnHelper.accessor('agentVersion', {
-        header: 'Agente',
+      columnHelper.accessor((row) => row.primaryIpAddress ?? row.ipAddress ?? null, {
+        id: 'primaryIpAddress',
+        header: 'IP',
         cell: (info) => (
           <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
             {info.getValue() || '—'}
@@ -396,7 +407,7 @@ export function DevicesPage() {
                     {d.displayName || d.hostname}
                   </p>
                   <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                    {d.companyName || '—'} {d.siteName ? `· ${d.siteName}` : ''}
+                    {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
                   </p>
                 </div>
                 <DeviceStatusBadge status={d.status} />
@@ -406,12 +417,16 @@ export function DevicesPage() {
                 <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
                   <Cpu className="h-3.5 w-3.5 text-slate-400" />
                   <span>CPU:</span>
-                  <strong className="ml-auto font-mono tabular-nums">{formatPercent(d.cpuUsagePercent)}</strong>
+                  <strong className="ml-auto font-mono tabular-nums">
+                    {formatPercent(d.lastCpuUsagePercent ?? d.cpuUsagePercent)}
+                  </strong>
                 </div>
                 <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
                   <MemoryStick className="h-3.5 w-3.5 text-slate-400" />
                   <span>RAM:</span>
-                  <strong className="ml-auto font-mono tabular-nums">{formatPercent(d.memoryUsagePercent)}</strong>
+                  <strong className="ml-auto font-mono tabular-nums">
+                    {formatPercent(d.lastMemoryUsagePercent ?? d.memoryUsagePercent)}
+                  </strong>
                 </div>
                 <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
                   <Thermometer className="h-3.5 w-3.5 text-slate-400" />
@@ -421,16 +436,23 @@ export function DevicesPage() {
                 <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
                   <HardDrive className="h-3.5 w-3.5 text-slate-400" />
                   <span>Disco:</span>
-                  <strong className="ml-auto font-mono tabular-nums">{formatPercent(d.diskUsagePercent)}</strong>
+                  <strong className="ml-auto font-mono tabular-nums">
+                    {formatPercent(d.lastHighestDiskUsagePercent ?? d.diskUsagePercent)}
+                  </strong>
                 </div>
               </div>
 
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
-                <span className={cn('font-mono font-bold tabular-nums', healthScoreColor(d.healthScore))}>
-                  Saúde {d.healthScore}/100
+                <span
+                  className={cn(
+                    'font-mono font-bold tabular-nums',
+                    healthScoreColor(d.lastHealthScore ?? d.healthScore ?? 100)
+                  )}
+                >
+                  Saúde {(d.lastHealthScore ?? d.healthScore) != null ? `${d.lastHealthScore ?? d.healthScore}/100` : '—'}
                 </span>
                 <span className="text-slate-500 dark:text-slate-400">
-                  {formatRelativeTime(d.lastSeenUtc)} · v{d.agentVersion || '—'}
+                  {formatRelativeTime(d.lastSeenAtUtc ?? d.lastSeenUtc)}
                 </span>
               </div>
             </button>

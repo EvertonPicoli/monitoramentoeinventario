@@ -98,10 +98,10 @@ public sealed class AuthController(AuthService authService, InfraWatchDbContext 
 
     [HttpPost("mfa/setup")]
     [Authorize]
-    public async Task<ActionResult<MfaSetupResponse>> SetupMfa(CancellationToken ct)
+    public async Task<ActionResult<MfaSetupResponse>> SetupMfa([FromBody] MfaSetupRequest? request = null, CancellationToken ct = default)
     {
         if (!tenantContext.UserId.HasValue) return Unauthorized();
-        return Ok(await authService.SetupMfaAsync(tenantContext.UserId.Value, ct));
+        return Ok(await authService.SetupMfaAsync(tenantContext.UserId.Value, request, ct));
     }
 
     [HttpPost("mfa/verify")]

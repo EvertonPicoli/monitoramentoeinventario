@@ -8,11 +8,13 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState
 import type { Company, UserItem } from '@/types/api';
 
 const ROLES = [
-  { value: 'SuperAdmin', label: 'Superadministrador' },
-  { value: 'TenantAdmin', label: 'Administrador da Empresa' },
-  { value: 'Operator', label: 'Operador de TI' },
-  { value: 'Auditor', label: 'Auditor' },
-  { value: 'ReadOnly', label: 'Somente Leitura' },
+  { value: 'SUPER_ADMIN', label: 'Superadministrador' },
+  { value: 'COMPANY_ADMIN', label: 'Administrador da Empresa' },
+  { value: 'IT_MANAGER', label: 'Gestor de TI' },
+  { value: 'TECHNICIAN', label: 'Técnico / Operador' },
+  { value: 'ASSET_MANAGER', label: 'Gestor Patrimonial' },
+  { value: 'AUDITOR', label: 'Auditor' },
+  { value: 'VIEWER', label: 'Somente Leitura' },
 ];
 
 export function UsersPage() {
@@ -23,7 +25,7 @@ export function UsersPage() {
     fullName: '',
     email: '',
     password: '',
-    role: 'Operator',
+    roleCode: 'TECHNICIAN',
     companyId: '',
   });
 
@@ -47,13 +49,16 @@ export function UsersPage() {
   const createMutation = useMutation({
     mutationFn: () =>
       api.post('/api/v1/users', {
-        ...form,
+        fullName: form.fullName.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        roleCode: form.roleCode,
         companyId: form.companyId || null,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['users'] });
       setModalOpen(false);
-      setForm({ fullName: '', email: '', password: '', role: 'Operator', companyId: '' });
+      setForm({ fullName: '', email: '', password: '', roleCode: 'TECHNICIAN', companyId: '' });
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao criar usuário.'),
@@ -63,6 +68,16 @@ export function UsersPage() {
   if (usersQuery.isError) return <ErrorState error={usersQuery.error} onRetry={() => void usersQuery.refetch()} />;
 
   const users = usersQuery.data ?? [];
+
+  const renderRoles = (u: UserItem) => {
+    if (Array.isArray(u.roles) && u.roles.length > 0) {
+      return u.roles
+        .map((r) => (typeof r === 'string' ? r : r.name || r.code))
+        .join(', ');
+    }
+    if (u.isSuperAdmin) return 'Superadministrador';
+    return u.role || '—';
+  };
 
   return (
     <div className="space-y-5">
@@ -75,14 +90,25 @@ export function UsersPage() {
             Controle de contas corporativas, papéis de acesso e vínculo multi-tenant.
           </p>
         </div>
-        <button type="button" onClick={() => setModalOpen(true)} className="iw-btn-primary">
+        <button
+          type="button"
+          onClick={() => {
+            setErrorMsg(null);
+            setModalOpen(true);
+          }}
+          className="iw-btn-primary"
+        >
           <Plus className="h-4 w-4" />
           Novo Usuário
         </button>
       </div>
 
       {users.length === 0 ? (
-        <EmptyState title="Nenhum usuário listado" description="Cadastre operadores, auditores e administradores." icon={<Users className="h-6 w-6" />} />
+        <EmptyState
+          title="Nenhum usuário listado"
+          description="Cadastre operadores, auditores e administradores."
+          icon={<Users className="h-6 w-6" />}
+        />
       ) : (
         <div className="iw-card overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -90,8 +116,8 @@ export function UsersPage() {
               <tr>
                 <th className="px-4 py-3">Nome</th>
                 <th className="px-4 py-3">E-mail</th>
-                <th className="px-4 py-3">Papel</th>
-                <th className="px-4 py-3">Empresa</th>
+                <th className="px-4 py-3">Papéis RBAC</th>
+                <th className="px-4 py-3">MFA</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Último Acesso</th>
               </tr>
@@ -101,10 +127,14 @@ export function UsersPage() {
                 <tr key={u.id}>
                   <td className="px-4 py-2.5 font-medium">{u.fullName}</td>
                   <td className="px-4 py-2.5 font-mono text-xs">{u.email}</td>
-                  <td className="px-4 py-2.5 text-xs font-semibold">{u.role}</td>
-                  <td className="px-4 py-2.5 text-xs text-slate-500">{u.companyName || 'Global'}</td>
+                  <td className="px-4 py-2.5 text-xs font-semibold">{renderRoles(u)}</td>
+                  <td className="px-4 py-2.5 text-xs text-slate-500">
+                    {u.mfaEnabled ? 'Ativo' : 'Desativado'}
+                  </td>
                   <td className="px-4 py-2.5 text-xs">{u.isActive ? 'Ativo' : 'Inativo'}</td>
-                  <td className="px-4 py-2.5 text-xs text-slate-500">{formatDateTime(u.lastLoginUtc)}</td>
+                  <td className="px-4 py-2.5 text-xs text-slate-500">
+                    {formatDateTime(u.lastLoginAtUtc || u.lastLoginUtc)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -116,12 +146,18 @@ export function UsersPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (form.password.length < 10) {
+              setErrorMsg('A senha inicial deve ter no mínimo 10 caracteres.');
+              return;
+            }
             createMutation.mutate();
           }}
           className="space-y-4"
         >
           {errorMsg && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{errorMsg}</div>
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              {errorMsg}
+            </div>
           )}
           <div>
             <label className="iw-label">Nome Completo</label>
@@ -143,11 +179,12 @@ export function UsersPage() {
             />
           </div>
           <div>
-            <label className="iw-label">Senha Inicial</label>
+            <label className="iw-label">Senha Inicial (mínimo 10 caracteres)</label>
             <input
               required
               type="password"
-              minLength={8}
+              minLength={10}
+              placeholder="Mínimo 10 caracteres"
               className="iw-input"
               value={form.password}
               onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
@@ -157,8 +194,8 @@ export function UsersPage() {
             <div>
               <label className="iw-label">Papel RBAC</label>
               <select
-                value={form.role}
-                onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
+                value={form.roleCode}
+                onChange={(e) => setForm((f) => ({ ...f, roleCode: e.target.value }))}
                 className="iw-input"
               >
                 {ROLES.map((r) => (

@@ -1,28 +1,33 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ClipboardList, Search } from 'lucide-react';
 import { api } from '@/lib/api';
-import { useAuth } from '@/contexts/AuthContext';
 import { formatDateTime } from '@/lib/format';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type { AuditLogItem } from '@/types/api';
 
 export function AuditPage() {
-  const { selectedCompanyId } = useAuth();
   const [search, setSearch] = useState('');
 
   const auditQuery = useQuery({
-    queryKey: ['audit', selectedCompanyId, search],
+    queryKey: ['audit-logs'],
     queryFn: async () => {
-      const res = await api.get<AuditLogItem[] | { items: AuditLogItem[] }>('/api/v1/audit', {
-        companyId: selectedCompanyId || undefined,
-        search: search.trim() || undefined,
+      const res = await api.get<AuditLogItem[] | { items: AuditLogItem[] }>('/api/v1/audit-logs', {
+        take: 200,
       });
       return Array.isArray(res) ? res : res?.items ?? [];
     },
   });
 
-  const logs = auditQuery.data ?? [];
+  const logs = useMemo(() => {
+    const all = auditQuery.data ?? [];
+    const term = search.trim().toLowerCase();
+    if (!term) return all;
+    return all.filter((log) => {
+      const hay = `${log.actorName || log.userName || ''} ${log.actorEmail || log.userEmail || ''} ${log.action} ${log.entityType} ${log.details || log.metadataJson || ''}`.toLowerCase();
+      return hay.includes(term);
+    });
+  }, [auditQuery.data, search]);
 
   return (
     <div className="space-y-5">
@@ -74,13 +79,17 @@ export function AuditPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {logs.map((log) => (
                 <tr key={log.id}>
-                  <td className="px-4 py-2.5 text-xs whitespace-nowrap">{formatDateTime(log.timestampUtc)}</td>
-                  <td className="px-4 py-2.5 text-xs font-medium">{log.actorName}</td>
+                  <td className="px-4 py-2.5 text-xs whitespace-nowrap">
+                    {formatDateTime(log.occurredAtUtc || log.timestampUtc)}
+                  </td>
+                  <td className="px-4 py-2.5 text-xs font-medium">
+                    {log.actorName || log.userName || log.actorEmail || log.userEmail || 'Sistema'}
+                  </td>
                   <td className="px-4 py-2.5 font-mono text-xs">{log.action}</td>
                   <td className="px-4 py-2.5 text-xs">{log.entityType}</td>
                   <td className="px-4 py-2.5 font-mono text-xs text-slate-500">{log.ipAddress || '—'}</td>
                   <td className="max-w-md truncate px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">
-                    {log.details || '—'}
+                    {log.details || log.metadataJson || '—'}
                   </td>
                 </tr>
               ))}

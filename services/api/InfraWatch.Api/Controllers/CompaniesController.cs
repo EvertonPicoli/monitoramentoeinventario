@@ -22,9 +22,16 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesRead)]
     public async Task<IActionResult> List(CancellationToken ct)
     {
-        var companies = await db.Companies
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.Companies
             .Include(c => c.Sites)
             .Include(c => c.Departments)
+            .AsQueryable();
+
+        if (scopedCompanyId.HasValue)
+            query = query.Where(c => c.Id == scopedCompanyId.Value);
+
+        var companies = await query
             .OrderBy(c => c.Name)
             .Select(c => new
             {
@@ -53,6 +60,9 @@ public sealed class CompaniesController(
         if (!tenantContext.TenantId.HasValue)
             throw new DomainException("TENANT_REQUIRED", "Contexto de tenant obrigatório.");
 
+        if (tenantContext.GetScopedCompanyId().HasValue)
+            return Forbid();
+
         var company = new Company
         {
             TenantId = tenantContext.TenantId.Value,
@@ -71,10 +81,81 @@ public sealed class CompaniesController(
         return CreatedAtAction(nameof(List), new { id = company.Id }, company);
     }
 
+    [HttpGet("/api/v1/sites")]
+    [RequirePermission(Security.Permissions.CompaniesRead)]
+    public async Task<IActionResult> ListAllSites([FromQuery] Guid? companyId, CancellationToken ct = default)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.Sites.Include(s => s.Company).AsQueryable();
+
+        if (scopedCompanyId.HasValue)
+            query = query.Where(s => s.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue)
+            query = query.Where(s => s.CompanyId == companyId.Value);
+
+        var sites = await query
+            .OrderBy(s => s.Name)
+            .Select(s => new
+            {
+                s.Id,
+                s.TenantId,
+                s.CompanyId,
+                CompanyName = s.Company != null ? s.Company.Name : null,
+                s.Name,
+                s.Code,
+                s.Address,
+                s.City,
+                s.State,
+                s.TimeZone,
+                s.IsActive,
+                s.CreatedAtUtc,
+                DevicesCount = db.Devices.Count(d => d.SiteId == s.Id)
+            })
+            .ToListAsync(ct);
+
+        return Ok(sites);
+    }
+
+    [HttpPost("/api/v1/sites")]
+    [RequirePermission(Security.Permissions.CompaniesManage)]
+    public async Task<IActionResult> CreateGlobalSite([FromBody] CreateGlobalSiteRequest request, CancellationToken ct)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var targetCompanyId = request.CompanyId ?? scopedCompanyId;
+        if (!targetCompanyId.HasValue)
+            throw new DomainException("COMPANY_REQUIRED", "Informe o identificador da empresa (companyId).", StatusCodes.Status400BadRequest);
+
+        if (!tenantContext.IsCompanyAllowed(targetCompanyId.Value))
+            return Forbid();
+
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == targetCompanyId.Value, ct)
+            ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
+
+        var site = new Site
+        {
+            TenantId = company.TenantId,
+            CompanyId = company.Id,
+            Name = request.Name.Trim(),
+            Code = request.Code?.Trim(),
+            Address = request.Address?.Trim(),
+            City = request.City?.Trim(),
+            State = request.State?.Trim(),
+            TimeZone = request.TimeZone
+        };
+
+        db.Sites.Add(site);
+        await db.SaveChangesAsync(ct);
+        await auditService.RecordAsync("SITE_CREATED", nameof(Site), site.Id.ToString(), new { site.Name, site.CompanyId }, ct: ct);
+        return Created(string.Empty, site);
+    }
+
     [HttpGet("{companyId:guid}/sites")]
     [RequirePermission(Security.Permissions.CompaniesRead)]
     public async Task<IActionResult> ListSites(Guid companyId, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var sites = await db.Sites.Where(s => s.CompanyId == companyId).OrderBy(s => s.Name).ToListAsync(ct);
         return Ok(sites);
     }
@@ -83,6 +164,9 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesManage)]
     public async Task<IActionResult> CreateSite(Guid companyId, [FromBody] CreateSiteRequest request, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == companyId, ct)
             ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
 
@@ -107,6 +191,9 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesRead)]
     public async Task<IActionResult> ListDepartments(Guid companyId, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var departments = await db.Departments.Where(d => d.CompanyId == companyId).OrderBy(d => d.Name).ToListAsync(ct);
         return Ok(departments);
     }
@@ -115,8 +202,18 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesManage)]
     public async Task<IActionResult> CreateDepartment(Guid companyId, [FromBody] CreateDepartmentRequest request, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == companyId, ct)
             ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
+
+        if (request.SiteId.HasValue)
+        {
+            var validSite = await db.Sites.AnyAsync(s => s.Id == request.SiteId.Value && s.CompanyId == company.Id, ct);
+            if (!validSite)
+                throw new DomainException("INVALID_SITE", "Unidade informada não pertence à empresa.", StatusCodes.Status400BadRequest);
+        }
 
         var dept = new Department
         {
@@ -137,6 +234,9 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesManage)]
     public async Task<IActionResult> ListEnrollmentTokens(Guid companyId, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var tokens = await db.EnrollmentTokens
             .Where(t => t.CompanyId == companyId)
             .OrderByDescending(t => t.CreatedAtUtc)
@@ -168,6 +268,9 @@ public sealed class CompaniesController(
         [FromBody] CreateEnrollmentTokenRequest request,
         CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var created = await agentAuthService.CreateEnrollmentTokenAsync(companyId, request, ct);
         return Created(string.Empty, created);
     }
@@ -176,6 +279,9 @@ public sealed class CompaniesController(
     [RequirePermission(Security.Permissions.CompaniesManage)]
     public async Task<IActionResult> RevokeEnrollmentToken(Guid companyId, Guid tokenId, CancellationToken ct)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            return Forbid();
+
         var token = await db.EnrollmentTokens.FirstOrDefaultAsync(t => t.Id == tokenId && t.CompanyId == companyId, ct);
         if (token is null) return NotFound();
         token.IsRevoked = true;

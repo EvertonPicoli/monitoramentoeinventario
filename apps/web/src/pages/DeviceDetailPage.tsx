@@ -35,18 +35,16 @@ import { EChart } from '@/components/ui/EChart';
 import { QrCodeSvg } from '@/components/ui/QrCodeSvg';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
-  AgentDiagnosticItem,
   DeviceDetail,
+  DeviceDetailEnvelope,
   DeviceEventItem,
   HardwareChangeItem,
   HardwareComponentItem,
-  MaintenanceItem,
   MonitoringProfile,
   SensorNode,
   SoftwareInventoryItem,
   TelemetryPoint,
   TimeRangePreset,
-  WindowsServiceItem,
 } from '@/types/api';
 
 const DEVICE_TABS = [
@@ -77,6 +75,37 @@ type DeviceTabId = (typeof DEVICE_TABS)[number]['id'];
 
 const PERIODS: TimeRangePreset[] = ['15m', '1h', '6h', '24h', '7d', '30d', '90d'];
 
+interface DiagnosticFindingDto {
+  id: string;
+  code?: string;
+  title?: string;
+  description?: string;
+  recommendation?: string;
+  severity?: string;
+  detectedAtUtc?: string;
+}
+
+interface MaintenanceRecordDto {
+  id: string;
+  maintenanceType?: string;
+  title: string;
+  description?: string | null;
+  performedBy?: string | null;
+  performedAtUtc?: string | null;
+  cost?: number | null;
+  ticketReference?: string | null;
+}
+
+interface WarrantyRecordDto {
+  id: string;
+  provider: string;
+  contractNumber?: string | null;
+  invoiceNumber?: string | null;
+  startDateUtc: string;
+  endDateUtc: string;
+  coverageDetails?: string | null;
+}
+
 export function DeviceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -85,16 +114,26 @@ export function DeviceDetailPage() {
   const [activeTab, setActiveTab] = useState<DeviceTabId>('overview');
   const [period, setPeriod] = useState<TimeRangePreset>('24h');
   const [profile, setProfile] = useState<MonitoringProfile>('Standard');
-  const [intervalSec, setIntervalSec] = useState<number>(30);
+  const [assetTagInput, setAssetTagInput] = useState('');
+  const [assignedUserInput, setAssignedUserInput] = useState('');
+  const [notesInput, setNotesInput] = useState('');
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [inventorySubTab, setInventorySubTab] = useState<'detected' | 'official'>('detected');
 
   const detailQuery = useQuery({
     queryKey: ['device-detail', id],
-    queryFn: async () => {
-      const d = await api.get<DeviceDetail>(`/api/v1/devices/${id}`);
-      if (d.monitoringProfile) setProfile(d.monitoringProfile);
-      if (d.collectionIntervalSeconds) setIntervalSec(d.collectionIntervalSeconds);
-      return d;
+    queryFn: async (): Promise<DeviceDetailEnvelope> => {
+      const raw = await api.get<DeviceDetailEnvelope | DeviceDetail>(`/api/v1/devices/${id}`);
+      const envelope: DeviceDetailEnvelope =
+        raw && typeof raw === 'object' && 'device' in raw && raw.device
+          ? (raw as DeviceDetailEnvelope)
+          : { device: raw as DeviceDetail };
+
+      if (envelope.device.monitoringProfile) setProfile(envelope.device.monitoringProfile);
+      setAssetTagInput(envelope.device.assetTag ?? '');
+      setAssignedUserInput(envelope.device.assignedUser ?? '');
+      setNotesInput(envelope.device.notes ?? '');
+      return envelope;
     },
     enabled: Boolean(id),
   });
@@ -108,51 +147,111 @@ export function DeviceDetailPage() {
     enabled: Boolean(id),
   });
 
-  const telemetryQuery = useQuery<Record<string, TelemetryPoint[]>>({
-    queryKey: ['device-telemetry', id, period],
-    queryFn: async () => {
-      const res = await api.get<
-        Record<string, TelemetryPoint[]> | { series?: Record<string, TelemetryPoint[]> }
-      >(`/api/v1/devices/${id}/telemetry`, { range: period });
-      if (res && typeof res === 'object' && 'series' in res && res.series && !Array.isArray(res.series)) {
-        return res.series;
-      }
-      return (res as Record<string, TelemetryPoint[]>) ?? {};
-    },
-    enabled: Boolean(id),
+  const sensors = sensorsQuery.data ?? [];
+
+  const cpuSensor = useMemo(
+    () =>
+      sensors.find((s) => s.category === 'Cpu' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      sensors.find((s) => s.category === 'Cpu'),
+    [sensors]
+  );
+  const memorySensor = useMemo(
+    () =>
+      sensors.find((s) => s.category === 'Memory' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      sensors.find((s) => s.category === 'Memory'),
+    [sensors]
+  );
+  const tempSensor = useMemo(
+    () =>
+      sensors.find((s) => s.sensorType === 'Temperature' || s.category === 'Thermal'),
+    [sensors]
+  );
+  const diskSensor = useMemo(
+    () =>
+      sensors.find((s) => s.category === 'Storage' || s.category === 'Network'),
+    [sensors]
+  );
+
+  const cpuSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'cpu', cpuSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: cpuSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(cpuSensor?.id),
   });
 
-  const componentsQuery = useQuery({
-    queryKey: ['device-components', id],
+  const memorySeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'memory', memorySensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: memorySensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(memorySensor?.id),
+  });
+
+  const tempSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'temp', tempSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: tempSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(tempSensor?.id),
+  });
+
+  const diskSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'disk', diskSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: diskSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(diskSensor?.id),
+  });
+
+  const detectedInventoryQuery = useQuery({
+    queryKey: ['device-inventory-detected', id],
     queryFn: async () => {
-      const res = await api.get<HardwareComponentItem[] | { items: HardwareComponentItem[] }>(
-        `/api/v1/devices/${id}/inventory`
+      const res = await api.get<{ snapshot?: unknown; components?: HardwareComponentItem[] }>(
+        `/api/v1/inventory/devices/${id}/detected`
       );
-      return Array.isArray(res) ? res : res?.items ?? [];
+      return res?.components ?? [];
     },
-    enabled: Boolean(id) && ['inventory', 'motherboard', 'cpu', 'memory', 'gpu', 'storage', 'network'].includes(activeTab),
+    enabled: Boolean(id) && activeTab === 'inventory',
+  });
+
+  const officialInventoryQuery = useQuery({
+    queryKey: ['device-inventory-official', id],
+    queryFn: async () => {
+      const res = await api.get<{ approved?: boolean; components?: HardwareComponentItem[] }>(
+        `/api/v1/inventory/devices/${id}/official`
+      );
+      return { approved: Boolean(res?.approved), components: res?.components ?? [] };
+    },
+    enabled: Boolean(id) && activeTab === 'inventory',
   });
 
   const softwareQuery = useQuery({
     queryKey: ['device-software', id],
     queryFn: async () => {
-      const res = await api.get<SoftwareInventoryItem[] | { items: SoftwareInventoryItem[] }>(
-        '/api/v1/software',
-        { deviceId: id }
+      const res = await api.get<{ items?: SoftwareInventoryItem[] } | SoftwareInventoryItem[]>(
+        `/api/v1/inventory/devices/${id}/software`
       );
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: Boolean(id) && activeTab === 'software',
   });
 
-  const servicesQuery = useQuery({
-    queryKey: ['device-services', id],
+  const serverRolesQuery = useQuery({
+    queryKey: ['device-server-roles', id],
     queryFn: async () => {
-      const res = await api.get<WindowsServiceItem[] | { items: WindowsServiceItem[] }>(
-        '/api/v1/services',
-        { deviceId: id }
+      const res = await api.get<Array<{ id: string; roleName: string; status?: string; details?: string }>>(
+        `/api/v1/devices/${id}/server-roles`
       );
-      return Array.isArray(res) ? res : res?.items ?? [];
+      return Array.isArray(res) ? res : [];
     },
     enabled: Boolean(id) && activeTab === 'services',
   });
@@ -160,11 +259,8 @@ export function DeviceDetailPage() {
   const eventsQuery = useQuery({
     queryKey: ['device-events', id],
     queryFn: async () => {
-      const res = await api.get<DeviceEventItem[] | { items: DeviceEventItem[] }>(
-        '/api/v1/events',
-        { deviceId: id }
-      );
-      return Array.isArray(res) ? res : res?.items ?? [];
+      const res = await api.get<DeviceEventItem[]>(`/api/v1/devices/${id}/events`);
+      return Array.isArray(res) ? res : [];
     },
     enabled: Boolean(id) && activeTab === 'events',
   });
@@ -172,10 +268,9 @@ export function DeviceDetailPage() {
   const changesQuery = useQuery({
     queryKey: ['device-changes', id],
     queryFn: async () => {
-      const res = await api.get<HardwareChangeItem[] | { items: HardwareChangeItem[] }>(
-        '/api/v1/hardware-changes',
-        { deviceId: id }
-      );
+      const res = await api.get<HardwareChangeItem[] | { items: HardwareChangeItem[] }>('/api/v1/changes', {
+        deviceId: id,
+      });
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: Boolean(id) && activeTab === 'changes',
@@ -184,44 +279,49 @@ export function DeviceDetailPage() {
   const maintenancesQuery = useQuery({
     queryKey: ['device-maintenances', id],
     queryFn: async () => {
-      const res = await api.get<MaintenanceItem[] | { items: MaintenanceItem[] }>(
-        '/api/v1/maintenances',
-        { deviceId: id }
+      const res = await api.get<{ records?: MaintenanceRecordDto[] } | MaintenanceRecordDto[]>(
+        `/api/v1/devices/${id}/maintenance`
       );
-      return Array.isArray(res) ? res : res?.items ?? [];
+      return Array.isArray(res) ? res : res?.records ?? [];
     },
     enabled: Boolean(id) && activeTab === 'maintenances',
+  });
+
+  const warrantiesQuery = useQuery({
+    queryKey: ['device-warranties', id],
+    queryFn: async () => {
+      const res = await api.get<WarrantyRecordDto[]>(`/api/v1/devices/${id}/warranties`);
+      return Array.isArray(res) ? res : [];
+    },
+    enabled: Boolean(id) && activeTab === 'warranty',
   });
 
   const diagnosticsQuery = useQuery({
     queryKey: ['device-diagnostics', id],
     queryFn: async () => {
-      const res = await api.get<AgentDiagnosticItem[] | { items: AgentDiagnosticItem[] }>(
-        '/api/v1/diagnostics',
-        { deviceId: id }
-      );
-      return Array.isArray(res) ? res : res?.items ?? [];
+      const res = await api.get<DiagnosticFindingDto[]>(`/api/v1/devices/${id}/diagnostics`);
+      return Array.isArray(res) ? res : [];
     },
     enabled: Boolean(id) && activeTab === 'diagnostics',
   });
 
   const updateConfigMutation = useMutation({
     mutationFn: () =>
-      api.put(`/api/v1/devices/${id}/configuration`, {
+      api.patch(`/api/v1/devices/${id}`, {
         monitoringProfile: profile,
-        collectionIntervalSeconds: intervalSec,
+        assetTag: assetTagInput.trim() || undefined,
+        assignedUser: assignedUserInput.trim() || undefined,
+        notes: notesInput.trim() || undefined,
       }),
     onSuccess: () => {
-      setSaveMessage('Configuração do agente salva e enfileirada para sincronização.');
+      setSaveMessage('Configurações do equipamento salvas com sucesso.');
       void queryClient.invalidateQueries({ queryKey: ['device-detail', id] });
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
     },
     onError: (err) => {
       setSaveMessage(err instanceof ApiError ? err.message : 'Erro ao atualizar configuração.');
     },
   });
-
-  const seriesMap = telemetryQuery.data ?? {};
-  const sensors = sensorsQuery.data ?? [];
 
   const buildTimeSeriesOption = (
     title: string,
@@ -253,11 +353,10 @@ export function DeviceDetailPage() {
     ],
   });
 
-  const cpuPoints = seriesMap.cpu || seriesMap.Cpu || [];
-  const memoryPoints = seriesMap.memory || seriesMap.Memory || [];
-  const tempPoints = seriesMap.temperature || seriesMap.Thermal || [];
-  const diskPoints = seriesMap.disk || seriesMap.Storage || [];
-  const networkPoints = seriesMap.network || seriesMap.Network || [];
+  const cpuPoints = cpuSeriesQuery.data ?? [];
+  const memoryPoints = memorySeriesQuery.data ?? [];
+  const tempPoints = tempSeriesQuery.data ?? [];
+  const diskPoints = diskSeriesQuery.data ?? [];
 
   const filteredSensorsByTab = useMemo(() => {
     const map: Partial<Record<DeviceTabId, string[]>> = {
@@ -272,7 +371,7 @@ export function DeviceDetailPage() {
     };
     const cats = map[activeTab];
     if (!cats) return sensors;
-    return sensors.filter((s) => cats.includes(s.category));
+    return sensors.filter((s) => cats.includes(String(s.category)));
   }, [activeTab, sensors]);
 
   if (detailQuery.isLoading) return <LoadingState message="Carregando detalhes do equipamento..." />;
@@ -280,7 +379,24 @@ export function DeviceDetailPage() {
     return <ErrorState error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />;
   }
 
-  const device = detailQuery.data;
+  const envelope = detailQuery.data;
+  const device = envelope.device;
+  const agent = envelope.agent;
+  const posture = envelope.latestSecurityPosture;
+  const healthScore =
+    envelope.latestHealth?.overallScore ??
+    envelope.latestHealth?.operationalScore ??
+    device.lastHealthScore ??
+    device.healthScore ??
+    null;
+  const cpuUsage = device.lastCpuUsagePercent ?? device.cpuUsagePercent;
+  const memoryUsage = device.lastMemoryUsagePercent ?? device.memoryUsagePercent;
+  const diskUsage = device.lastHighestDiskUsagePercent ?? device.diskUsagePercent;
+  const lastSeen = device.lastSeenAtUtc ?? device.lastSeenUtc;
+  const ipAddress = device.primaryIpAddress ?? device.ipAddress;
+  const companyLabel = device.company?.name || device.companyName || 'Empresa';
+  const siteLabel = device.site?.name || device.siteName;
+  const agentVersion = agent?.agentVersion || device.agentVersion;
 
   const renderSensorTable = (list: SensorNode[]) => {
     if (list.length === 0) {
@@ -296,38 +412,43 @@ export function DeviceDetailPage() {
         <table className="w-full text-left text-sm">
           <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
             <tr>
-              <th className="px-4 py-3 font-semibold">Componente</th>
+              <th className="px-4 py-3 font-semibold">Caminho / Categoria</th>
               <th className="px-4 py-3 font-semibold">Sensor</th>
               <th className="px-4 py-3 font-semibold">Leitura Atual</th>
-              <th className="px-4 py-3 font-semibold">Mín / Máx</th>
+              <th className="px-4 py-3 font-semibold">Limites (A / C)</th>
               <th className="px-4 py-3 font-semibold">Disponibilidade</th>
               <th className="px-4 py-3 font-semibold">Coletado</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {list.map((s) => (
-              <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">
-                  {s.componentName} · {s.groupName}
-                </td>
-                <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
-                <td className="px-4 py-2.5 font-mono text-sm font-semibold tabular-nums">
-                  {s.currentValue !== null && s.currentValue !== undefined
-                    ? `${s.currentValue.toFixed(1)} ${s.unit || ''}`
-                    : s.stringValue || '—'}
-                </td>
-                <td className="px-4 py-2.5 font-mono text-xs text-slate-500 tabular-nums">
-                  {s.minValue !== null && s.minValue !== undefined ? s.minValue.toFixed(1) : '—'} /{' '}
-                  {s.maxValue !== null && s.maxValue !== undefined ? s.maxValue.toFixed(1) : '—'}
-                </td>
-                <td className="px-4 py-2.5">
-                  <SensorAvailabilityBadge state={s.availability} />
-                </td>
-                <td className="px-4 py-2.5 text-xs text-slate-500">
-                  {formatRelativeTime(s.lastCollectedAtUtc)}
-                </td>
-              </tr>
-            ))}
+            {list.map((s) => {
+              const val = s.lastNumericValue ?? s.currentValue;
+              const txt = s.lastTextValue ?? s.stringValue;
+              const avail = s.lastAvailabilityState ?? s.availability ?? 'Unavailable';
+              return (
+                <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">
+                    {s.hardwarePath || s.componentName || s.category}
+                  </td>
+                  <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
+                  <td className="px-4 py-2.5 font-mono text-sm font-semibold tabular-nums">
+                    {val !== null && val !== undefined
+                      ? `${val.toFixed(1)} ${s.unit || ''}`.trim()
+                      : txt || 'Indisponível'}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-xs text-slate-500 tabular-nums">
+                    {s.warningThreshold != null ? s.warningThreshold.toFixed(1) : '—'} /{' '}
+                    {s.criticalThreshold != null ? s.criticalThreshold.toFixed(1) : '—'}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <SensorAvailabilityBadge state={avail} />
+                  </td>
+                  <td className="px-4 py-2.5 text-xs text-slate-500">
+                    {formatRelativeTime(s.lastCollectedAtUtc)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -357,16 +478,16 @@ export function DeviceDetailPage() {
                 <span
                   className={cn(
                     'rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800',
-                    healthScoreColor(device.healthScore)
+                    healthScoreColor(healthScore ?? 100)
                   )}
                 >
-                  Saúde {device.healthScore}/100
+                  Saúde {healthScore != null ? `${healthScore}/100` : '—'}
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {device.companyName || 'Empresa'} {device.siteName ? `· ${device.siteName}` : ''}{' '}
+                {companyLabel} {siteLabel ? `· ${siteLabel}` : ''}{' '}
                 {device.operatingSystem ? `· ${device.operatingSystem}` : ''}{' '}
-                {device.ipAddress ? `· IP ${device.ipAddress}` : ''}
+                {ipAddress ? `· IP ${ipAddress}` : ''}
               </p>
             </div>
           </div>
@@ -397,33 +518,37 @@ export function DeviceDetailPage() {
             <p className="flex items-center gap-1 text-[11px] text-slate-500">
               <Cpu className="h-3.5 w-3.5" /> CPU
             </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(device.cpuUsagePercent)}</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(cpuUsage)}</p>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
             <p className="flex items-center gap-1 text-[11px] text-slate-500">
               <MemoryStick className="h-3.5 w-3.5" /> Memória
             </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(device.memoryUsagePercent)}</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(memoryUsage)}</p>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
             <p className="flex items-center gap-1 text-[11px] text-slate-500">
               <Thermometer className="h-3.5 w-3.5" /> Temp. Máx
             </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatTemp(device.maxTemperatureC)}</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums">
+              {formatTemp(device.maxTemperatureC ?? tempSensor?.lastNumericValue)}
+            </p>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
             <p className="flex items-center gap-1 text-[11px] text-slate-500">
               <HardDrive className="h-3.5 w-3.5" /> Disco
             </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(device.diskUsagePercent)}</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(diskUsage)}</p>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="text-[11px] text-slate-500">Tempo Ligado</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatUptime(device.uptimeSeconds)}</p>
+            <p className="text-[11px] text-slate-500">Alertas Abertos</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums">
+              {envelope.openAlertsCount ?? device.openAlertsCount ?? 0}
+            </p>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
             <p className="text-[11px] text-slate-500">Agente</p>
-            <p className="mt-1 font-mono text-base font-bold">{device.agentVersion || '—'}</p>
+            <p className="mt-1 font-mono text-base font-bold">{agentVersion || '—'}</p>
           </div>
         </div>
       </div>
@@ -460,7 +585,7 @@ export function DeviceDetailPage() {
                 Uso de Processador ({period})
               </h2>
               {cpuPoints.length > 0 ? (
-                <EChart option={buildTimeSeriesOption('CPU', cpuPoints, '%', '#2563eb')} height={250} />
+                <EChart option={buildTimeSeriesOption('CPU', cpuPoints, cpuSensor?.unit || '%', '#2563eb')} height={250} />
               ) : (
                 <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
                   Sem leituras de CPU no período selecionado.
@@ -472,7 +597,7 @@ export function DeviceDetailPage() {
                 Uso de Memória ({period})
               </h2>
               {memoryPoints.length > 0 ? (
-                <EChart option={buildTimeSeriesOption('Memória', memoryPoints, '%', '#10b981')} height={250} />
+                <EChart option={buildTimeSeriesOption('Memória', memoryPoints, memorySensor?.unit || '%', '#10b981')} height={250} />
               ) : (
                 <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
                   Sem leituras de memória no período selecionado.
@@ -481,10 +606,10 @@ export function DeviceDetailPage() {
             </div>
             <div className="iw-card p-5">
               <h2 className="mb-2 text-sm font-semibold text-slate-900 dark:text-white">
-                Temperatura Máxima ({period})
+                Temperatura ({period})
               </h2>
               {tempPoints.length > 0 ? (
-                <EChart option={buildTimeSeriesOption('Temperatura', tempPoints, '°C', '#f97316')} height={250} />
+                <EChart option={buildTimeSeriesOption('Temperatura', tempPoints, tempSensor?.unit || '°C', '#f97316')} height={250} />
               ) : (
                 <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
                   Sem leituras térmicas no período selecionado.
@@ -495,12 +620,12 @@ export function DeviceDetailPage() {
               <h2 className="mb-2 text-sm font-semibold text-slate-900 dark:text-white">
                 Atividade de Armazenamento / Rede ({period})
               </h2>
-              {diskPoints.length > 0 || networkPoints.length > 0 ? (
+              {diskPoints.length > 0 ? (
                 <EChart
                   option={buildTimeSeriesOption(
-                    diskPoints.length > 0 ? 'Disco' : 'Rede',
-                    diskPoints.length > 0 ? diskPoints : networkPoints,
-                    diskPoints.length > 0 ? '%' : 'Mbps',
+                    diskSensor?.name || 'Armazenamento',
+                    diskPoints,
+                    diskSensor?.unit || '%',
                     '#6366f1'
                   )}
                   height={250}
@@ -539,8 +664,8 @@ export function DeviceDetailPage() {
                 <dd className="mt-0.5 font-mono text-xs">{device.fqdn || device.domain || '—'}</dd>
               </div>
               <div>
-                <dt className="text-xs text-slate-500">Endereço MAC</dt>
-                <dd className="mt-0.5 font-mono text-xs">{device.macAddress || '—'}</dd>
+                <dt className="text-xs text-slate-500">Usuário Logado / Responsável</dt>
+                <dd className="mt-0.5 text-xs">{device.assignedUser || device.loggedInUser || '—'}</dd>
               </div>
               <div>
                 <dt className="text-xs text-slate-500">Patrimônio</dt>
@@ -548,7 +673,7 @@ export function DeviceDetailPage() {
               </div>
               <div>
                 <dt className="text-xs text-slate-500">Última Comunicação</dt>
-                <dd className="mt-0.5 text-xs">{formatDateTime(device.lastSeenUtc)}</dd>
+                <dd className="mt-0.5 text-xs">{formatDateTime(lastSeen)}</dd>
               </div>
             </dl>
           </div>
@@ -560,13 +685,13 @@ export function DeviceDetailPage() {
           {activeTab === 'cpu' && cpuPoints.length > 0 && (
             <div className="iw-card p-5">
               <h2 className="mb-2 text-sm font-semibold">Série Temporal — CPU ({period})</h2>
-              <EChart option={buildTimeSeriesOption('CPU', cpuPoints, '%', '#2563eb')} height={260} />
+              <EChart option={buildTimeSeriesOption('CPU', cpuPoints, cpuSensor?.unit || '%', '#2563eb')} height={260} />
             </div>
           )}
           {activeTab === 'memory' && memoryPoints.length > 0 && (
             <div className="iw-card p-5">
               <h2 className="mb-2 text-sm font-semibold">Série Temporal — Memória ({period})</h2>
-              <EChart option={buildTimeSeriesOption('Memória', memoryPoints, '%', '#10b981')} height={260} />
+              <EChart option={buildTimeSeriesOption('Memória', memoryPoints, memorySensor?.unit || '%', '#10b981')} height={260} />
             </div>
           )}
           {renderSensorTable(filteredSensorsByTab)}
@@ -581,8 +706,8 @@ export function DeviceDetailPage() {
             <div><dt className="text-xs text-slate-500">Versão / Build</dt><dd className="mt-0.5 font-mono">{device.osVersion || '—'}</dd></div>
             <div><dt className="text-xs text-slate-500">Arquitetura</dt><dd className="mt-0.5 font-mono">{device.architecture || 'x64'}</dd></div>
             <div><dt className="text-xs text-slate-500">Tempo Ligado (Uptime)</dt><dd className="mt-0.5 font-mono">{formatUptime(device.uptimeSeconds)}</dd></div>
-            <div><dt className="text-xs text-slate-500">Atualizações Pendentes</dt><dd className="mt-0.5 font-mono">{device.pendingUpdatesCount ?? 0}</dd></div>
-            <div><dt className="text-xs text-slate-500">Usuário Responsável</dt><dd className="mt-0.5">{device.assignedUser || '—'}</dd></div>
+            <div><dt className="text-xs text-slate-500">Reinício Pendente</dt><dd className="mt-0.5 font-medium">{device.pendingReboot ? 'Sim' : 'Não'}</dd></div>
+            <div><dt className="text-xs text-slate-500">Usuário Responsável</dt><dd className="mt-0.5">{device.assignedUser || device.loggedInUser || '—'}</dd></div>
           </dl>
         </div>
       )}
@@ -594,38 +719,77 @@ export function DeviceDetailPage() {
             <h2 className="text-sm font-semibold">Postura de Segurança do Endpoint</h2>
           </div>
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <div><dt className="text-xs text-slate-500">Antivírus / EDR</dt><dd className="mt-0.5 font-medium">{device.antivirusStatus || 'Não reportado'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Firewall Windows</dt><dd className="mt-0.5 font-medium">{device.firewallEnabled === undefined ? '—' : device.firewallEnabled ? 'Ativo' : 'Desativado'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Criptografia BitLocker</dt><dd className="mt-0.5 font-medium">{device.bitLockerStatus || 'Não reportado'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Módulo TPM</dt><dd className="mt-0.5 font-mono">{device.tpmVersion || 'Não detectado'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Secure Boot</dt><dd className="mt-0.5 font-medium">{device.secureBootEnabled === undefined ? '—' : device.secureBootEnabled ? 'Habilitado' : 'Desabilitado'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Patches Pendentes</dt><dd className="mt-0.5 font-mono">{device.pendingUpdatesCount ?? 0}</dd></div>
+            <div>
+              <dt className="text-xs text-slate-500">Antivírus / EDR</dt>
+              <dd className="mt-0.5 font-medium">
+                {posture?.antivirusName
+                  ? `${posture.antivirusName} (${posture.antivirusEnabled ? 'Ativo' : 'Desativado'})`
+                  : device.antivirusStatus || 'Não reportado'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Firewall Windows</dt>
+              <dd className="mt-0.5 font-medium">
+                {posture?.firewallEnabled ?? device.firewallEnabled === undefined
+                  ? '—'
+                  : (posture?.firewallEnabled ?? device.firewallEnabled)
+                    ? 'Ativo'
+                    : 'Desativado'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Criptografia BitLocker</dt>
+              <dd className="mt-0.5 font-medium">
+                {posture?.bitLockerStatus ||
+                  (posture?.bitLockerEnabled !== undefined && posture?.bitLockerEnabled !== null
+                    ? posture.bitLockerEnabled
+                      ? 'Protegido'
+                      : 'Desativado'
+                    : device.bitLockerStatus || 'Não reportado')}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Módulo TPM</dt>
+              <dd className="mt-0.5 font-mono">{posture?.tpmVersion || device.tpmVersion || 'Não detectado'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Secure Boot</dt>
+              <dd className="mt-0.5 font-medium">
+                {(posture?.secureBootEnabled ?? device.secureBootEnabled) == null
+                  ? '—'
+                  : (posture?.secureBootEnabled ?? device.secureBootEnabled)
+                    ? 'Habilitado'
+                    : 'Desabilitado'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Patches Pendentes</dt>
+              <dd className="mt-0.5 font-mono">{posture?.pendingUpdatesCount ?? device.pendingUpdatesCount ?? 0}</dd>
+            </div>
           </dl>
         </div>
       )}
 
       {activeTab === 'services' && (
-        servicesQuery.isLoading ? <LoadingState /> :
-        (servicesQuery.data?.length ?? 0) === 0 ? (
-          <EmptyState title="Nenhum serviço coletado" description="Aguardando coleta de serviços Windows deste equipamento." />
+        serverRolesQuery.isLoading ? <LoadingState /> :
+        (serverRolesQuery.data?.length ?? 0) === 0 ? (
+          <EmptyState title="Nenhuma função/serviço coletado" description="Aguardando coleta de papéis de servidor e serviços Windows deste equipamento." />
         ) : (
           <div className="iw-card overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
                 <tr>
-                  <th className="px-4 py-3">Serviço</th>
-                  <th className="px-4 py-3">Nome de Exibição</th>
+                  <th className="px-4 py-3">Papel / Serviço</th>
                   <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3">Inicialização</th>
+                  <th className="px-4 py-3">Detalhes</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {servicesQuery.data!.map((svc) => (
+                {serverRolesQuery.data!.map((svc) => (
                   <tr key={svc.id}>
-                    <td className="px-4 py-2.5 font-mono text-xs">{svc.serviceName}</td>
-                    <td className="px-4 py-2.5">{svc.displayName}</td>
-                    <td className="px-4 py-2.5 font-medium">{svc.status}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-500">{svc.startType}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs font-medium">{svc.roleName}</td>
+                    <td className="px-4 py-2.5 text-xs">{svc.status || 'Ativo'}</td>
+                    <td className="px-4 py-2.5 text-xs text-slate-500">{svc.details || '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -665,39 +829,81 @@ export function DeviceDetailPage() {
       )}
 
       {activeTab === 'inventory' && (
-        componentsQuery.isLoading ? <LoadingState /> :
-        (componentsQuery.data?.length ?? 0) === 0 ? (
-          <EmptyState title="Inventário de hardware vazio" description="Nenhum componente de hardware foi recebido ainda para este equipamento." />
-        ) : (
-          <div className="iw-card overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
-                <tr>
-                  <th className="px-4 py-3">Categoria</th>
-                  <th className="px-4 py-3">Componente</th>
-                  <th className="px-4 py-3">Modelo / Fabricante</th>
-                  <th className="px-4 py-3">Serial</th>
-                  <th className="px-4 py-3">Origem</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {componentsQuery.data!.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-4 py-2.5 text-xs">{COMPONENT_CATEGORY_LABEL[c.category] || c.category}</td>
-                    <td className="px-4 py-2.5 font-medium">{c.name}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">
-                      {[c.manufacturer, c.model].filter(Boolean).join(' ') || '—'}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{c.serialNumber || '—'}</td>
-                    <td className="px-4 py-2.5 text-xs">
-                      {c.isManual ? 'Manual' : c.isApproved ? 'Oficial Aprovado' : 'Detectado'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="space-y-4">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setInventorySubTab('detected')}
+              className={cn(
+                'rounded-md px-3 py-1.5 text-xs font-medium',
+                inventorySubTab === 'detected' ? 'bg-brand-600 text-white' : 'text-slate-600 dark:text-slate-300'
+              )}
+            >
+              Detectado ({detectedInventoryQuery.data?.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setInventorySubTab('official')}
+              className={cn(
+                'rounded-md px-3 py-1.5 text-xs font-medium',
+                inventorySubTab === 'official' ? 'bg-brand-600 text-white' : 'text-slate-600 dark:text-slate-300'
+              )}
+            >
+              Oficial Aprovado ({officialInventoryQuery.data?.components?.length ?? 0})
+            </button>
           </div>
-        )
+
+          {(inventorySubTab === 'detected' ? detectedInventoryQuery.isLoading : officialInventoryQuery.isLoading) ? (
+            <LoadingState />
+          ) : (() => {
+            const list =
+              inventorySubTab === 'detected'
+                ? detectedInventoryQuery.data ?? []
+                : officialInventoryQuery.data?.components ?? [];
+            if (list.length === 0) {
+              return (
+                <EmptyState
+                  title="Inventário de hardware vazio"
+                  description={
+                    inventorySubTab === 'official'
+                      ? 'O inventário oficial deste equipamento ainda não foi aprovado.'
+                      : 'Nenhum componente de hardware foi recebido ainda para este equipamento.'
+                  }
+                />
+              );
+            }
+            return (
+              <div className="iw-card overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
+                    <tr>
+                      <th className="px-4 py-3">Categoria</th>
+                      <th className="px-4 py-3">Componente</th>
+                      <th className="px-4 py-3">Modelo / Fabricante</th>
+                      <th className="px-4 py-3">Serial</th>
+                      <th className="px-4 py-3">Origem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {list.map((c, idx) => (
+                      <tr key={c.id || `${c.category}-${c.name}-${idx}`}>
+                        <td className="px-4 py-2.5 text-xs">{COMPONENT_CATEGORY_LABEL[c.category] || c.category}</td>
+                        <td className="px-4 py-2.5 font-medium">{c.name}</td>
+                        <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">
+                          {[c.manufacturer, c.model].filter(Boolean).join(' ') || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-xs">{c.serialNumber || '—'}</td>
+                        <td className="px-4 py-2.5 text-xs">
+                          {c.isManual ? 'Manual' : inventorySubTab === 'official' ? 'Oficial Aprovado' : 'Detectado'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {activeTab === 'software' && (
@@ -739,9 +945,8 @@ export function DeviceDetailPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
                 <tr>
-                  <th className="px-4 py-3">Componente</th>
-                  <th className="px-4 py-3">Tipo</th>
-                  <th className="px-4 py-3">Antes → Depois</th>
+                  <th className="px-4 py-3">Resumo / Componentes</th>
+                  <th className="px-4 py-3">Confiança</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Detectada em</th>
                 </tr>
@@ -749,11 +954,17 @@ export function DeviceDetailPage() {
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {changesQuery.data!.map((ch) => (
                   <tr key={ch.id}>
-                    <td className="px-4 py-2.5 font-medium">{ch.componentName}</td>
-                    <td className="px-4 py-2.5 text-xs">{HARDWARE_CHANGE_TYPE_LABEL[ch.changeType] || ch.changeType}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs">
-                      {ch.previousValue || '—'} → {ch.currentValue || '—'}
+                    <td className="px-4 py-2.5">
+                      <p className="font-medium">{ch.summary || ch.componentName || 'Alteração de Hardware'}</p>
+                      {(ch.items ?? []).length > 0 && (
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {(ch.items ?? [])
+                            .map((i) => `${HARDWARE_CHANGE_TYPE_LABEL[i.changeType as keyof typeof HARDWARE_CHANGE_TYPE_LABEL] || i.changeType}: ${i.componentName || i.componentKey || ''}`)
+                            .join(' · ')}
+                        </p>
+                      )}
                     </td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{Math.round((ch.confidenceScore ?? 0) * (ch.confidenceScore <= 1 ? 100 : 1))}%</td>
                     <td className="px-4 py-2.5"><HardwareChangeStatusBadge status={ch.status} /></td>
                     <td className="px-4 py-2.5 text-xs">{formatDateTime(ch.detectedAtUtc)}</td>
                   </tr>
@@ -774,10 +985,12 @@ export function DeviceDetailPage() {
               <div key={m.id} className="p-4">
                 <div className="flex items-center justify-between">
                   <p className="font-semibold">{m.title}</p>
-                  <span className="text-xs text-slate-500">{formatDate(m.completedAtUtc || m.scheduledForUtc || m.createdAtUtc)}</span>
+                  <span className="text-xs text-slate-500">{formatDate(m.performedAtUtc)}</span>
                 </div>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{m.description}</p>
-                <p className="mt-1 text-[11px] text-slate-500">Responsável: {m.technicianName} · Status: {m.status}</p>
+                {m.description && <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{m.description}</p>}
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Tipo: {m.maintenanceType || 'Manutenção'} · Responsável: {m.performedBy || '—'}
+                </p>
               </div>
             ))}
           </div>
@@ -785,35 +998,58 @@ export function DeviceDetailPage() {
       )}
 
       {activeTab === 'warranty' && (
-        <div className="iw-card flex flex-wrap items-center justify-between gap-6 p-6">
-          <dl className="grid flex-1 grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <div><dt className="text-xs text-slate-500">Nº Patrimônio</dt><dd className="mt-0.5 font-mono font-semibold">{device.assetTag || 'Não atribuído'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Nota Fiscal</dt><dd className="mt-0.5 font-mono">{device.invoiceNumber || '—'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Centro de Custo</dt><dd className="mt-0.5 font-mono">{device.costCenter || '—'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Vencimento da Garantia</dt><dd className="mt-0.5 font-medium">{formatDate(device.warrantyExpiresAtUtc)}</dd></div>
-            <div><dt className="text-xs text-slate-500">Serial do Equipamento</dt><dd className="mt-0.5 font-mono">{device.serialNumber || '—'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Inventário Oficial</dt><dd className="mt-0.5">{device.inventoryApproved ? 'Aprovado' : 'Pendente de aprovação'}</dd></div>
-          </dl>
-          <div className="flex flex-col items-center gap-1.5">
-            <QrCodeSvg value={`INFRAWATCH:${device.id}:${device.assetTag || device.hostname}`} size={116} />
-            <span className="font-mono text-[10px] text-slate-500">{device.assetTag || device.hostname}</span>
+        <div className="space-y-4">
+          <div className="iw-card flex flex-wrap items-center justify-between gap-6 p-6">
+            <dl className="grid flex-1 grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              <div><dt className="text-xs text-slate-500">Nº Patrimônio</dt><dd className="mt-0.5 font-mono font-semibold">{device.assetTag || 'Não atribuído'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Serial do Equipamento</dt><dd className="mt-0.5 font-mono">{device.serialNumber || '—'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Inventário Oficial</dt><dd className="mt-0.5">{envelope.hasOfficialInventory ? 'Aprovado' : 'Pendente de aprovação'}</dd></div>
+            </dl>
+            <div className="flex flex-col items-center gap-1.5">
+              <QrCodeSvg value={`INFRAWATCH:${device.id}:${device.assetTag || device.hostname}`} size={116} />
+              <span className="font-mono text-[10px] text-slate-500">{device.assetTag || device.hostname}</span>
+            </div>
           </div>
+
+          {(warrantiesQuery.data?.length ?? 0) > 0 && (
+            <div className="iw-card divide-y divide-slate-200 dark:divide-slate-800">
+              {warrantiesQuery.data!.map((w) => (
+                <div key={w.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">{w.provider}</p>
+                    <p className="text-slate-500">
+                      Contrato: {w.contractNumber || '—'} · NF: {w.invoiceNumber || '—'}
+                    </p>
+                  </div>
+                  <div className="font-mono text-slate-600 dark:text-slate-300">
+                    {formatDate(w.startDateUtc)} → {formatDate(w.endDateUtc)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {activeTab === 'diagnostics' && (
         diagnosticsQuery.isLoading ? <LoadingState /> :
         (diagnosticsQuery.data?.length ?? 0) === 0 ? (
-          <EmptyState title="Sem diagnósticos recebidos" description="O agente ainda não enviou relatório de autodiagnóstico." />
+          <EmptyState title="Sem achados diagnósticos ativos" description="Nenhum problema técnico ou degradação foi sinalizado para este equipamento." />
         ) : (
-          <div className="iw-card p-5">
+          <div className="iw-card divide-y divide-slate-200 dark:divide-slate-800">
             {diagnosticsQuery.data!.map((diag) => (
-              <dl key={diag.id} className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-                <div><dt className="text-xs text-slate-500">Fila Offline SQLite</dt><dd className="mt-0.5 font-mono font-semibold">{diag.offlineQueueDepth} itens</dd></div>
-                <div><dt className="text-xs text-slate-500">Sensores com Falha</dt><dd className="mt-0.5 font-mono font-semibold">{diag.failedSensorsCount}</dd></div>
-                <div><dt className="text-xs text-slate-500">CPU do Agente</dt><dd className="mt-0.5 font-mono">{formatPercent(diag.agentCpuPercent)}</dd></div>
-                <div><dt className="text-xs text-slate-500">RAM do Agente</dt><dd className="mt-0.5 font-mono">{diag.agentMemoryMb ? `${diag.agentMemoryMb.toFixed(1)} MB` : '—'}</dd></div>
-              </dl>
+              <div key={diag.id} className="p-4">
+                <div className="flex items-center justify-between">
+                  <p className="font-semibold text-slate-900 dark:text-white">{diag.title || diag.code || 'Achado Diagnóstico'}</p>
+                  <span className="text-xs text-slate-500">{formatDateTime(diag.detectedAtUtc)}</span>
+                </div>
+                {diag.description && <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{diag.description}</p>}
+                {diag.recommendation && (
+                  <p className="mt-1 text-xs font-medium text-brand-700 dark:text-brand-400">
+                    Recomendação: {diag.recommendation}
+                  </p>
+                )}
+              </div>
             ))}
           </div>
         )
@@ -822,10 +1058,10 @@ export function DeviceDetailPage() {
       {activeTab === 'settings' && (
         <div className="iw-card max-w-xl p-6">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Configuração de Coleta do Agente
+            Configurações do Equipamento &amp; Agente
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Ajuste o perfil de monitoramento e o intervalo de telemetria aplicado a este equipamento.
+            Ajuste o perfil de monitoramento, número de patrimônio, responsável e observações.
           </p>
 
           {saveMessage && (
@@ -850,15 +1086,35 @@ export function DeviceDetailPage() {
                 <option value="Custom">Personalizado</option>
               </select>
             </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="iw-label">Nº Patrimônio</label>
+                <input
+                  type="text"
+                  value={assetTagInput}
+                  onChange={(e) => setAssetTagInput(e.target.value)}
+                  className="iw-input font-mono"
+                  placeholder="PAT-00123"
+                />
+              </div>
+              <div>
+                <label className="iw-label">Usuário Responsável</label>
+                <input
+                  type="text"
+                  value={assignedUserInput}
+                  onChange={(e) => setAssignedUserInput(e.target.value)}
+                  className="iw-input"
+                  placeholder="Nome do colaborador"
+                />
+              </div>
+            </div>
             <div>
-              <label className="iw-label">Intervalo de Coleta (segundos)</label>
-              <input
-                type="number"
-                min={5}
-                max={3600}
-                value={intervalSec}
-                onChange={(e) => setIntervalSec(Number(e.target.value))}
-                className="iw-input font-mono"
+              <label className="iw-label">Observações</label>
+              <textarea
+                rows={3}
+                value={notesInput}
+                onChange={(e) => setNotesInput(e.target.value)}
+                className="iw-input"
               />
             </div>
             <button

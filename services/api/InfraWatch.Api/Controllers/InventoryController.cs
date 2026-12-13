@@ -20,10 +20,19 @@ public sealed class InventoryController(
     InventoryApprovalService approvalService,
     AuditService auditService) : ControllerBase
 {
+    private Task<bool> DeviceInScopeAsync(Guid deviceId, CancellationToken ct)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        return db.Devices.AnyAsync(
+            d => d.Id == deviceId && (!scopedCompanyId.HasValue || d.CompanyId == scopedCompanyId.Value),
+            ct);
+    }
+
     [HttpGet("devices/{deviceId:guid}/detected")]
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> GetDetected(Guid deviceId, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var snapshot = await db.HardwareSnapshots
             .Include(s => s.Items)
             .Where(s => s.DeviceId == deviceId)
@@ -52,6 +61,7 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> GetOfficial(Guid deviceId, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var official = await db.OfficialInventories.FirstOrDefaultAsync(o => o.DeviceId == deviceId, ct);
         if (official is null)
             return Ok(new { Approved = false, Official = (object?)null, Components = Array.Empty<HardwareComponentDto>() });
@@ -87,6 +97,7 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> GetVersions(Guid deviceId, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var versions = await db.OfficialInventoryVersions
             .Where(v => v.DeviceId == deviceId)
             .OrderByDescending(v => v.VersionNumber)
@@ -110,6 +121,7 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> ListManualComponents(Guid deviceId, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var items = await db.ManualComponents
             .Where(m => m.DeviceId == deviceId)
             .OrderBy(m => m.Category)
@@ -122,7 +134,10 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryManualManage)]
     public async Task<IActionResult> AddManualComponent(Guid deviceId, [FromBody] CreateManualComponentRequest request, CancellationToken ct)
     {
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId, ct)
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var device = await db.Devices.FirstOrDefaultAsync(
+                d => d.Id == deviceId && (!scopedCompanyId.HasValue || d.CompanyId == scopedCompanyId.Value),
+                ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
 
         var item = new ManualComponent
@@ -152,6 +167,7 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryManualManage)]
     public async Task<IActionResult> DeleteManualComponent(Guid deviceId, Guid componentId, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var item = await db.ManualComponents.FirstOrDefaultAsync(m => m.Id == componentId && m.DeviceId == deviceId, ct);
         if (item is null) return NotFound();
         db.ManualComponents.Remove(item);
@@ -164,6 +180,7 @@ public sealed class InventoryController(
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> GetSoftware(Guid deviceId, [FromQuery] bool includeSystem = false, CancellationToken ct = default)
     {
+        if (!await DeviceInScopeAsync(deviceId, ct)) return NotFound();
         var snapshot = await db.SoftwareSnapshots
             .Where(s => s.DeviceId == deviceId)
             .OrderByDescending(s => s.CollectedAtUtc)

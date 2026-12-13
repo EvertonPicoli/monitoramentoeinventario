@@ -9,6 +9,14 @@ import { Modal } from '@/components/ui/Modal';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type { AlertItem, AlertRuleItem, AlertSeverity, SensorCategory } from '@/types/api';
 
+const RULE_TYPES = [
+  { value: 'ThresholdUpper', label: 'Limite Superior (>=)' },
+  { value: 'ThresholdLower', label: 'Limite Inferior (<=)' },
+  { value: 'Offline', label: 'Equipamento Offline' },
+  { value: 'SmartFailure', label: 'Falha S.M.A.R.T.' },
+  { value: 'HardwareChange', label: 'Alteração de Hardware' },
+];
+
 export function AlertsPage() {
   const { selectedCompanyId } = useAuth();
   const queryClient = useQueryClient();
@@ -21,11 +29,11 @@ export function AlertsPage() {
   const [ruleForm, setRuleForm] = useState({
     name: '',
     description: '',
+    ruleType: 'ThresholdUpper',
     sensorCategory: 'Cpu' as SensorCategory,
-    metricKey: 'cpu.load.total',
-    operator: '>',
-    threshold: 90,
-    durationSeconds: 300,
+    sensorKeyPattern: 'cpu.load.*',
+    thresholdValue: 90,
+    cooldownMinutes: 15,
     severity: 'Warning' as AlertSeverity,
   });
 
@@ -33,7 +41,6 @@ export function AlertsPage() {
     queryKey: ['alerts', selectedCompanyId, statusFilter],
     queryFn: async () => {
       const res = await api.get<AlertItem[] | { items: AlertItem[] }>('/api/v1/alerts', {
-        companyId: selectedCompanyId || undefined,
         status: statusFilter || undefined,
       });
       return Array.isArray(res) ? res : res?.items ?? [];
@@ -44,9 +51,7 @@ export function AlertsPage() {
   const rulesQuery = useQuery({
     queryKey: ['alert-rules', selectedCompanyId],
     queryFn: async () => {
-      const res = await api.get<AlertRuleItem[] | { items: AlertRuleItem[] }>('/api/v1/alert-rules', {
-        companyId: selectedCompanyId || undefined,
-      });
+      const res = await api.get<AlertRuleItem[] | { items: AlertRuleItem[] }>('/api/v1/alerts/rules');
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: tab === 'rules',
@@ -54,7 +59,10 @@ export function AlertsPage() {
 
   const alertActionMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'acknowledge' | 'resolve' | 'silence' }) =>
-      api.post(`/api/v1/alerts/${id}/${action}`, action === 'silence' ? { minutes: 60 } : undefined),
+      api.post(
+        `/api/v1/alerts/${id}/${action}`,
+        action === 'silence' ? { durationMinutes: 60 } : {}
+      ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['alerts'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -63,13 +71,30 @@ export function AlertsPage() {
 
   const createRuleMutation = useMutation({
     mutationFn: () =>
-      api.post('/api/v1/alert-rules', {
-        ...ruleForm,
+      api.post('/api/v1/alerts/rules', {
         companyId: selectedCompanyId || null,
+        name: ruleForm.name.trim(),
+        description: ruleForm.description.trim() || undefined,
+        ruleType: ruleForm.ruleType,
+        sensorCategory: ruleForm.sensorCategory,
+        sensorKeyPattern: ruleForm.sensorKeyPattern.trim() || undefined,
+        thresholdValue: ruleForm.thresholdValue,
+        cooldownMinutes: ruleForm.cooldownMinutes,
+        severity: ruleForm.severity,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
       setRuleModalOpen(false);
+      setRuleForm({
+        name: '',
+        description: '',
+        ruleType: 'ThresholdUpper',
+        sensorCategory: 'Cpu',
+        sensorKeyPattern: 'cpu.load.*',
+        thresholdValue: 90,
+        cooldownMinutes: 15,
+        severity: 'Warning',
+      });
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao criar regra de alerta.'),
@@ -110,7 +135,14 @@ export function AlertsPage() {
               Regras
             </button>
           </div>
-          <button type="button" onClick={() => setRuleModalOpen(true)} className="iw-btn-primary text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              setRuleModalOpen(true);
+            }}
+            className="iw-btn-primary text-xs"
+          >
             <Plus className="h-4 w-4" />
             Nova Regra
           </button>
@@ -164,10 +196,14 @@ export function AlertsPage() {
                         <p className="font-medium text-slate-900 dark:text-white">{alert.title}</p>
                         <p className="text-xs text-slate-500">{alert.message}</p>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs">{alert.deviceName || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-xs">
+                        {alert.deviceHostname || alert.deviceName || '—'}
+                      </td>
                       <td className="px-4 py-3"><AlertSeverityBadge severity={alert.severity} /></td>
                       <td className="px-4 py-3"><AlertStatusBadge status={alert.status} /></td>
-                      <td className="px-4 py-3 text-xs text-slate-500">{formatRelativeTime(alert.triggeredAtUtc)}</td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {formatRelativeTime(alert.openedAtUtc || alert.triggeredAtUtc)}
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1.5">
                           {alert.status === 'Open' && (
@@ -186,7 +222,7 @@ export function AlertsPage() {
                                 type="button"
                                 onClick={() => alertActionMutation.mutate({ id: alert.id, action: 'silence' })}
                                 className="iw-btn-secondary px-2 py-1 text-xs"
-                                title="Silenciar por 1h"
+                                title="Silenciar por 60 min"
                               >
                                 <BellOff className="h-3.5 w-3.5" />
                               </button>
@@ -230,8 +266,8 @@ export function AlertsPage() {
             <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
               <tr>
                 <th className="px-4 py-3">Regra</th>
-                <th className="px-4 py-3">Categoria / Métrica</th>
-                <th className="px-4 py-3">Condição</th>
+                <th className="px-4 py-3">Tipo / Padrão de Sensor</th>
+                <th className="px-4 py-3">Limiar / Cooldown</th>
                 <th className="px-4 py-3">Severidade</th>
                 <th className="px-4 py-3">Estado</th>
               </tr>
@@ -244,11 +280,16 @@ export function AlertsPage() {
                     {rule.description && <p className="text-xs text-slate-500">{rule.description}</p>}
                   </td>
                   <td className="px-4 py-3 text-xs">
-                    {SENSOR_CATEGORY_LABEL[rule.sensorCategory] || rule.sensorCategory} ·{' '}
-                    <span className="font-mono">{rule.metricKey}</span>
+                    <span className="font-medium">{rule.ruleType}</span>
+                    {rule.sensorCategory && (
+                      <> · {SENSOR_CATEGORY_LABEL[rule.sensorCategory] || rule.sensorCategory}</>
+                    )}
+                    {rule.sensorKeyPattern && (
+                      <> · <span className="font-mono text-slate-500">{rule.sensorKeyPattern}</span></>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs">
-                    {rule.operator} {rule.threshold} por {rule.durationSeconds}s
+                    {rule.thresholdValue != null ? rule.thresholdValue : '—'} · {rule.cooldownMinutes ?? 15} min
                   </td>
                   <td className="px-4 py-3"><AlertSeverityBadge severity={rule.severity} /></td>
                   <td className="px-4 py-3 text-xs font-medium">
@@ -280,22 +321,22 @@ export function AlertsPage() {
             <input
               required
               className="iw-input"
-              placeholder="Ex.: CPU acima de 90% por 5 minutos"
+              placeholder="Ex.: CPU acima de 90%"
               value={ruleForm.name}
               onChange={(e) => setRuleForm((f) => ({ ...f, name: e.target.value }))}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="iw-label">Categoria</label>
+              <label className="iw-label">Tipo da Regra</label>
               <select
-                value={ruleForm.sensorCategory}
-                onChange={(e) => setRuleForm((f) => ({ ...f, sensorCategory: e.target.value as SensorCategory }))}
+                value={ruleForm.ruleType}
+                onChange={(e) => setRuleForm((f) => ({ ...f, ruleType: e.target.value }))}
                 className="iw-input"
               >
-                {(Object.keys(SENSOR_CATEGORY_LABEL) as SensorCategory[]).map((cat) => (
-                  <option key={cat} value={cat}>
-                    {SENSOR_CATEGORY_LABEL[cat]}
+                {RULE_TYPES.map((rt) => (
+                  <option key={rt.value} value={rt.value}>
+                    {rt.label}
                   </option>
                 ))}
               </select>
@@ -314,51 +355,64 @@ export function AlertsPage() {
               </select>
             </div>
           </div>
-          <div>
-            <label className="iw-label">Chave da Métrica</label>
-            <input
-              required
-              className="iw-input font-mono"
-              value={ruleForm.metricKey}
-              onChange={(e) => setRuleForm((f) => ({ ...f, metricKey: e.target.value }))}
-            />
-          </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="iw-label">Operador</label>
+              <label className="iw-label">Categoria de Sensor</label>
               <select
-                value={ruleForm.operator}
-                onChange={(e) => setRuleForm((f) => ({ ...f, operator: e.target.value }))}
-                className="iw-input font-mono"
+                value={ruleForm.sensorCategory}
+                onChange={(e) => setRuleForm((f) => ({ ...f, sensorCategory: e.target.value as SensorCategory }))}
+                className="iw-input"
               >
-                <option value=">">&gt;</option>
-                <option value=">=">&gt;=</option>
-                <option value="<">&lt;</option>
-                <option value="<=">&lt;=</option>
-                <option value="==">==</option>
+                {(Object.keys(SENSOR_CATEGORY_LABEL) as SensorCategory[]).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {SENSOR_CATEGORY_LABEL[cat]}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="iw-label">Limite</label>
+              <label className="iw-label">Padrão da Chave do Sensor</label>
+              <input
+                className="iw-input font-mono"
+                placeholder="cpu.load.*"
+                value={ruleForm.sensorKeyPattern}
+                onChange={(e) => setRuleForm((f) => ({ ...f, sensorKeyPattern: e.target.value }))}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="iw-label">Limiar (Threshold)</label>
               <input
                 type="number"
+                step="any"
                 required
                 className="iw-input font-mono"
-                value={ruleForm.threshold}
-                onChange={(e) => setRuleForm((f) => ({ ...f, threshold: Number(e.target.value) }))}
+                value={ruleForm.thresholdValue}
+                onChange={(e) => setRuleForm((f) => ({ ...f, thresholdValue: Number(e.target.value) }))}
               />
             </div>
             <div>
-              <label className="iw-label">Duração (s)</label>
+              <label className="iw-label">Cooldown (minutos)</label>
               <input
                 type="number"
                 required
                 min={0}
+                max={1440}
                 className="iw-input font-mono"
-                value={ruleForm.durationSeconds}
-                onChange={(e) => setRuleForm((f) => ({ ...f, durationSeconds: Number(e.target.value) }))}
+                value={ruleForm.cooldownMinutes}
+                onChange={(e) => setRuleForm((f) => ({ ...f, cooldownMinutes: Number(e.target.value) }))}
               />
             </div>
+          </div>
+          <div>
+            <label className="iw-label">Descrição (opcional)</label>
+            <input
+              className="iw-input"
+              placeholder="Detalhes adicionais sobre o critério de disparo"
+              value={ruleForm.description}
+              onChange={(e) => setRuleForm((f) => ({ ...f, description: e.target.value }))}
+            />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setRuleModalOpen(false)} className="iw-btn-secondary">

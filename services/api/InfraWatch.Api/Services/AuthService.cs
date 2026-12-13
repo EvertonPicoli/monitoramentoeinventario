@@ -151,6 +151,13 @@ public sealed class AuthService(
 
                 if (string.IsNullOrWhiteSpace(user.MfaSecretBase32) || !TotpHelper.VerifyCode(user.MfaSecretBase32, request.MfaCode))
                 {
+                    user.FailedLoginAttempts++;
+                    if (user.FailedLoginAttempts >= 5)
+                    {
+                        user.LockoutEndUtc = DateTimeOffset.UtcNow.AddMinutes(15);
+                        user.FailedLoginAttempts = 0;
+                    }
+                    await db.SaveChangesAsync(ct);
                     throw new DomainException("INVALID_MFA_CODE", "Código MFA inválido ou expirado.", StatusCodes.Status401Unauthorized);
                 }
             }
@@ -211,12 +218,28 @@ public sealed class AuthService(
         }
     }
 
-    public async Task<MfaSetupResponse> SetupMfaAsync(Guid userId, CancellationToken ct = default)
+    public async Task<MfaSetupResponse> SetupMfaAsync(Guid userId, MfaSetupRequest? request = null, CancellationToken ct = default)
     {
         using (tenantContext.BeginBypassScope())
         {
             var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
                 ?? throw new DomainException("USER_NOT_FOUND", "Usuário não encontrado.", StatusCodes.Status404NotFound);
+
+            if (user.MfaEnabled)
+            {
+                var passwordValid = !string.IsNullOrWhiteSpace(request?.CurrentPassword) &&
+                                    PasswordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash);
+                var totpValid = !string.IsNullOrWhiteSpace(request?.CurrentMfaCode) &&
+                                !string.IsNullOrWhiteSpace(user.MfaSecretBase32) &&
+                                TotpHelper.VerifyCode(user.MfaSecretBase32, request.CurrentMfaCode);
+
+                if (!passwordValid && !totpValid)
+                {
+                    throw new DomainException("MFA_ALREADY_ENABLED",
+                        "O MFA já está habilitado. Informe a senha atual ou o código TOTP vigente para reconfigurar.",
+                        StatusCodes.Status400BadRequest);
+                }
+            }
 
             var secret = TotpHelper.GenerateSecretBase32();
             user.MfaSecretBase32 = secret;

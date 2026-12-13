@@ -180,8 +180,13 @@ public sealed class AlertEngineService(
         DateTimeOffset? silencedUntilUtc = null,
         CancellationToken ct = default)
     {
-        var alert = await db.AlertInstances.FirstOrDefaultAsync(a => a.Id == alertId, ct)
+        var alert = await db.AlertInstances
+            .Include(a => a.Device)
+            .FirstOrDefaultAsync(a => a.Id == alertId, ct)
             ?? throw new DomainException("ALERT_NOT_FOUND", "Alerta não encontrado.", StatusCodes.Status404NotFound);
+
+        if (alert.Device is not null && !tenantContext.IsCompanyAllowed(alert.Device.CompanyId))
+            throw new DomainException("ALERT_NOT_FOUND", "Alerta não encontrado.", StatusCodes.Status404NotFound);
 
         var previous = alert.Status;
         var now = DateTimeOffset.UtcNow;
@@ -289,17 +294,19 @@ public sealed class AlertEngineService(
 
         await notificationService.EnqueueAlertNotificationsAsync(alert, ct);
 
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(device.TenantId))
-            .SendAsync("AlertOpened", new
-            {
-                alert.Id,
-                alert.DeviceId,
-                device.Hostname,
-                alert.Title,
-                alert.Severity,
-                alert.Category,
-                alert.OpenedAtUtc
-            }, ct);
+        var alertPayload = new
+        {
+            alert.Id,
+            alert.DeviceId,
+            device.Hostname,
+            alert.Title,
+            alert.Severity,
+            alert.Category,
+            alert.OpenedAtUtc
+        };
+        var tenantGroup = TelemetryHub.GetTenantGroupName(device.TenantId);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("AlertOpened", alertPayload, ct);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("AlertCreated", alertPayload, ct);
     }
 
     private async Task AutoResolveAlertAsync(Guid deviceId, string deduplicationKey, string note, CancellationToken ct)

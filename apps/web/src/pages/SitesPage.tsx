@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { Modal } from '@/components/ui/Modal';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
-import type { Company, Site } from '@/types/api';
+import type { Company, Department, Site } from '@/types/api';
 
 export function SitesPage() {
   const { selectedCompanyId } = useAuth();
@@ -33,23 +33,68 @@ export function SitesPage() {
   });
 
   const sitesQuery = useQuery({
-    queryKey: ['sites', selectedCompanyId],
-    queryFn: async () => {
-      const res = await api.get<Site[] | { items: Site[] }>('/api/v1/sites', {
-        companyId: selectedCompanyId || undefined,
-      });
-      return Array.isArray(res) ? res : res?.items ?? [];
+    queryKey: ['sites', selectedCompanyId, companiesQuery.data?.length],
+    queryFn: async (): Promise<Site[]> => {
+      const companies = companiesQuery.data ?? [];
+      const companyMap = new Map(companies.map((c) => [c.id, c.name]));
+
+      // Tenta primeiro o endpoint consolidado GET /api/v1/sites
+      try {
+        const res = await api.get<Site[] | { items: Site[] }>('/api/v1/sites', {
+          companyId: selectedCompanyId || undefined,
+        });
+        const list = Array.isArray(res) ? res : res?.items ?? [];
+        return list.map((s) => ({
+          ...s,
+          companyName: s.companyName || companyMap.get(s.companyId),
+        }));
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.statusCode !== 404) {
+          throw err;
+        }
+      }
+
+      // Fallback para endpoints por empresa: GET /api/v1/companies/{companyId}/sites e /departments
+      const targetCompanies = selectedCompanyId
+        ? companies.filter((c) => c.id === selectedCompanyId)
+        : companies;
+
+      const results = await Promise.all(
+        targetCompanies.map(async (comp) => {
+          const [compSites, compDepts] = await Promise.all([
+            api.get<Site[]>(`/api/v1/companies/${comp.id}/sites`).catch(() => [] as Site[]),
+            api.get<Department[]>(`/api/v1/companies/${comp.id}/departments`).catch(() => [] as Department[]),
+          ]);
+          const depts = Array.isArray(compDepts) ? compDepts : [];
+          return (Array.isArray(compSites) ? compSites : []).map((s) => ({
+            ...s,
+            companyName: s.companyName || comp.name,
+            departments: depts.filter((d) => d.siteId === s.id || !d.siteId),
+          }));
+        })
+      );
+      return results.flat();
     },
+    enabled: !companiesQuery.isLoading,
   });
 
   const createSiteMutation = useMutation({
-    mutationFn: () =>
-      api.post('/api/v1/sites', {
-        ...siteForm,
-        companyId: siteForm.companyId || selectedCompanyId || companiesQuery.data?.[0]?.id,
-      }),
+    mutationFn: () => {
+      const companyId = siteForm.companyId || selectedCompanyId || companiesQuery.data?.[0]?.id;
+      if (!companyId) {
+        throw new ApiError('Selecione uma empresa antes de cadastrar uma unidade.', 400);
+      }
+      return api.post(`/api/v1/companies/${companyId}/sites`, {
+        name: siteForm.name,
+        city: siteForm.city || undefined,
+        state: siteForm.state || undefined,
+        address: siteForm.address || undefined,
+        timeZone: 'America/Sao_Paulo',
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['sites'] });
+      void queryClient.invalidateQueries({ queryKey: ['companies'] });
       setSiteModalOpen(false);
       setSiteForm({ companyId: selectedCompanyId, name: '', city: '', state: '', address: '' });
       setErrorMsg(null);
@@ -58,9 +103,15 @@ export function SitesPage() {
   });
 
   const createSectorMutation = useMutation({
-    mutationFn: (siteId: string) => api.post(`/api/v1/sites/${siteId}/sectors`, sectorForm),
+    mutationFn: (site: Site) =>
+      api.post(`/api/v1/companies/${site.companyId}/departments`, {
+        siteId: site.id,
+        name: sectorForm.name,
+        costCenter: sectorForm.costCenter || undefined,
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['sites'] });
+      void queryClient.invalidateQueries({ queryKey: ['companies'] });
       setSectorModalSite(null);
       setSectorForm({ name: '', costCenter: '' });
       setErrorMsg(null);
@@ -139,25 +190,32 @@ export function SitesPage() {
               )}
 
               <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
-                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  <Layers className="h-3.5 w-3.5" />
-                  Setores ({site.sectors?.length ?? 0})
-                </p>
-                {site.sectors && site.sectors.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {site.sectors.map((sec) => (
-                      <span
-                        key={sec.id}
-                        className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                      >
-                        {sec.name}
-                        {sec.costCenter ? ` · CC ${sec.costCenter}` : ''}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400">Nenhum setor cadastrado nesta unidade.</p>
-                )}
+                {(() => {
+                  const deptList = site.departments ?? site.sectors ?? [];
+                  return (
+                    <>
+                      <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400">
+                        <Layers className="h-3.5 w-3.5" />
+                        Setores / Departamentos ({deptList.length})
+                      </p>
+                      {deptList.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {deptList.map((sec) => (
+                            <span
+                              key={sec.id}
+                              className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                            >
+                              {sec.name}
+                              {sec.costCenter ? ` · CC ${sec.costCenter}` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-400">Nenhum setor cadastrado nesta unidade.</p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           ))}
@@ -253,7 +311,7 @@ export function SitesPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (sectorModalSite) createSectorMutation.mutate(sectorModalSite.id);
+            if (sectorModalSite) createSectorMutation.mutate(sectorModalSite);
           }}
           className="space-y-4"
         >

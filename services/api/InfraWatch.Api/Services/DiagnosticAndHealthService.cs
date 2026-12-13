@@ -33,7 +33,7 @@ public sealed class SanitizedAiDiagnosticProvider(
         if (string.IsNullOrWhiteSpace(rawInput)) return string.Empty;
         // Remove caracteres de controle e padrões comuns de prompt injection
         var cleaned = Regex.Replace(rawInput, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", " ");
-        cleaned = Regex.Replace(cleaned, @"(?i)(ignore\s+previous|system\s*:|assistant\s*:|<\|im_start\|>|<\|im_end\|>|```)", "[filtrado]");
+        cleaned = Regex.Replace(cleaned, @"(?i)(ignore\s+previous|system\s*:|assistant\s*:|<\|im_start\|>|<\|im_end\|>|```|</?telemetry_data>)", "[filtrado]");
         return cleaned.Length > maxLength ? cleaned[..maxLength] : cleaned;
     }
 
@@ -102,8 +102,9 @@ public sealed class SanitizedAiDiagnosticProvider(
     private static async Task<string?> CallGeminiAsync(
         HttpClient client, string apiKey, string model, string sys, string user, CancellationToken ct)
     {
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
         req.Content = new StringContent(JsonSerializer.Serialize(new
         {
             contents = new[] { new { parts = new[] { new { text = $"{sys}\n\n{user}" } } } }

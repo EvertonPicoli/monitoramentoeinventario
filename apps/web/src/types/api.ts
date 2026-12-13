@@ -135,78 +135,134 @@ export interface ApiErrorResponse {
 }
 
 export interface AuthStatusResponse {
-  hasAdmin: boolean;
+  hasAdminUser?: boolean;
+  hasAdmin?: boolean;
+  mfaSupported?: boolean;
+  platformVersion?: string;
   version?: string;
   environment?: string;
 }
 
 export interface AuthUser {
   id: string;
+  tenantId?: string | null;
+  companyId?: string | null;
   fullName: string;
   email: string;
-  role: string;
-  tenantId?: string | null;
+  isSuperAdmin?: boolean;
+  mfaEnabled?: boolean;
+  roles?: string[];
+  permissions?: string[];
+  role?: string;
   companyName?: string | null;
 }
 
 export interface AuthResponse {
   accessToken: string;
+  refreshToken?: string;
   expiresAtUtc?: string;
+  requiresMfa?: boolean;
   user: AuthUser;
 }
 
 export interface DashboardSummary {
-  totalCompanies: number;
-  totalDevices: number;
-  onlineDevices: number;
-  offlineDevices: number;
-  warningDevices: number;
-  criticalDevices: number;
-  devicesWithoutApprovedInventory: number;
-  pendingHardwareChanges: number;
-  openAlerts: number;
-  disksAtRisk: number;
-  highTemperatureDevices: number;
-  fullDiskDevices: number;
-  antivirusDisabledDevices: number;
-  expiringWarranties: number;
-  averageHealthScore?: number;
-  osDistribution: Array<{ name: string; count: number }>;
-  statusDistribution?: Array<{ status: string; count: number }>;
-  healthTrend: Array<{ timestampUtc: string; averageHealth: number; onlineCount?: number }>;
-  recentIncidents: Array<{
+  generatedAtUtc?: string;
+  fleet?: {
+    totalDevices?: number;
+    online?: number;
+    offline?: number;
+    warning?: number;
+    critical?: number;
+    servers?: number;
+    workstations?: number;
+    pendingReboot?: number;
+  };
+  scores?: {
+    averageOperationalHealth?: number;
+    averagePatrimonialCompliance?: number;
+  };
+  alerts?: {
+    totalOpen?: number;
+    critical?: number;
+    warning?: number;
+    attention?: number;
+    info?: number;
+  };
+  inventory?: {
+    pendingHardwareChangesCount?: number;
+    recentPendingChanges?: Array<{
+      id: string;
+      deviceId: string;
+      summary: string;
+      status: HardwareChangeStatus;
+      confidenceScore: number;
+      detectedAtUtc: string;
+    }>;
+    expiringWarranties30Days?: number;
+    devicesWithoutApprovedInventory?: number;
+  };
+  diagnostics?: {
+    activeHighSeverityFindings?: number;
+  };
+  topRiskDevices?: Array<{
+    id: string;
+    hostname: string;
+    status: DeviceStatus;
+    lastHealthScore?: number | null;
+    lastComplianceScore?: number | null;
+    lastCpuUsagePercent?: number | null;
+    lastMemoryUsagePercent?: number | null;
+    lastHighestDiskUsagePercent?: number | null;
+  }>;
+  osDistribution?: Array<{ name: string; count: number }>;
+  healthTrend?: Array<{ timestampUtc: string; averageHealth: number; onlineCount?: number }>;
+  recentIncidents?: Array<{
     id: string;
     title: string;
-    deviceName: string;
+    deviceName?: string;
+    deviceHostname?: string;
     deviceId?: string;
     companyName?: string;
     severity: AlertSeverity;
     status: AlertStatus;
-    occurredAtUtc: string;
+    occurredAtUtc?: string;
+    openedAtUtc?: string;
   }>;
 }
 
 export interface Company {
   id: string;
+  tenantId?: string;
   name: string;
-  tradeName?: string;
-  document?: string;
-  code?: string;
+  legalName?: string | null;
+  taxId?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
   isActive: boolean;
-  deviceCount?: number;
-  siteCount?: number;
+  sitesCount?: number;
+  departmentsCount?: number;
+  devicesCount?: number;
   createdAtUtc?: string;
 }
 
 export interface EnrollmentTokenResponse {
-  id?: string;
-  token: string;
+  id: string;
   companyId: string;
-  companyName?: string;
-  siteId?: string | null;
+  plainToken: string;
+  token?: string;
+  tokenPrefix?: string;
+  maxUses: number;
   expiresAtUtc: string;
-  maxUses?: number | null;
   installCommand?: string;
+}
+
+export interface Department {
+  id: string;
+  companyId: string;
+  siteId?: string | null;
+  name: string;
+  costCenter?: string | null;
+  managerName?: string | null;
 }
 
 export interface Site {
@@ -214,62 +270,112 @@ export interface Site {
   companyId: string;
   companyName?: string;
   name: string;
-  city?: string;
-  state?: string;
-  address?: string;
+  code?: string | null;
+  city?: string | null;
+  state?: string | null;
+  address?: string | null;
+  timeZone?: string;
   deviceCount?: number;
+  departments?: Department[];
   sectors?: Sector[];
 }
 
 export interface Sector {
   id: string;
-  siteId: string;
+  siteId?: string | null;
   name: string;
-  costCenter?: string;
+  costCenter?: string | null;
+  managerName?: string | null;
 }
 
 export interface DeviceSummary {
   id: string;
   hostname: string;
+  fqdn?: string | null;
   displayName?: string;
+  assetTag?: string | null;
   companyId: string;
   companyName?: string;
   siteId?: string | null;
   siteName?: string | null;
+  departmentId?: string | null;
   sectorName?: string | null;
   deviceType?: string;
+  isServer?: boolean;
   operatingSystem?: string;
   osVersion?: string;
-  ipAddress?: string;
+  manufacturer?: string | null;
+  model?: string | null;
+  serialNumber?: string | null;
+  primaryIpAddress?: string | null;
+  ipAddress?: string | null;
+  loggedInUser?: string | null;
+  assignedUser?: string | null;
+  pendingReboot?: boolean;
   status: DeviceStatus;
-  healthScore: number;
+  lastHealthScore?: number | null;
+  lastComplianceScore?: number | null;
+  healthScore?: number | null;
+  lastCpuUsagePercent?: number | null;
   cpuUsagePercent?: number | null;
+  lastMemoryUsagePercent?: number | null;
   memoryUsagePercent?: number | null;
   maxTemperatureC?: number | null;
+  lastHighestDiskUsagePercent?: number | null;
   diskUsagePercent?: number | null;
-  openAlertsCount: number;
-  pendingChangesCount: number;
-  inventoryApproved: boolean;
+  openAlertsCount?: number;
+  pendingChangesCount?: number;
+  inventoryApproved?: boolean;
+  lastSeenAtUtc?: string | null;
   lastSeenUtc?: string | null;
   agentVersion?: string | null;
   monitoringProfile?: MonitoringProfile;
 }
 
+export interface AgentInstallationDto {
+  id?: string;
+  deviceId?: string;
+  agentVersion?: string | null;
+  lastHeartbeatAtUtc?: string | null;
+  lastSyncAtUtc?: string | null;
+  status?: string;
+}
+
+export interface SecurityPostureRecordDto {
+  id?: string;
+  antivirusName?: string | null;
+  antivirusEnabled?: boolean | null;
+  antivirusUpToDate?: boolean | null;
+  firewallEnabled?: boolean | null;
+  bitLockerEnabled?: boolean | null;
+  bitLockerStatus?: string | null;
+  tpmPresent?: boolean | null;
+  tpmVersion?: string | null;
+  secureBootEnabled?: boolean | null;
+  pendingUpdatesCount?: number | null;
+  collectedAtUtc?: string | null;
+}
+
+export interface HealthScoreRecordDto {
+  id?: string;
+  operationalScore?: number | null;
+  complianceScore?: number | null;
+  overallScore?: number | null;
+  calculatedAtUtc?: string | null;
+}
+
 export interface DeviceDetail extends DeviceSummary {
-  manufacturer?: string;
-  model?: string;
-  serialNumber?: string;
+  company?: { id: string; name: string } | null;
+  site?: { id: string; name: string } | null;
+  department?: { id: string; name: string } | null;
   domain?: string;
-  fqdn?: string;
   macAddress?: string;
   uptimeSeconds?: number | null;
   architecture?: string;
-  assetTag?: string;
   invoiceNumber?: string;
   costCenter?: string;
   warrantyExpiresAtUtc?: string | null;
-  assignedUser?: string;
-  notes?: string;
+  notes?: string | null;
   cpuModel?: string;
   cpuCores?: number;
   cpuThreads?: number;
@@ -281,29 +387,53 @@ export interface DeviceDetail extends DeviceSummary {
   secureBootEnabled?: boolean;
   pendingUpdatesCount?: number;
   collectionIntervalSeconds?: number;
+  requestImmediateInventory?: boolean;
+  requestDiagnostics?: boolean;
+}
+
+export interface DeviceDetailEnvelope {
+  device: DeviceDetail;
+  agent?: AgentInstallationDto | null;
+  hasOfficialInventory?: boolean;
+  openAlertsCount?: number;
+  latestSecurityPosture?: SecurityPostureRecordDto | null;
+  latestHealth?: HealthScoreRecordDto | null;
 }
 
 export interface SensorNode {
   id: string;
   deviceId: string;
   deviceName?: string;
-  componentName: string;
-  groupName: string;
+  componentName?: string;
+  groupName?: string;
+  hardwarePath?: string | null;
+  sourceProvider?: string | null;
   name: string;
   sensorKey: string;
-  category: SensorCategory;
-  sensorType: SensorType;
-  unit?: string;
+  category: SensorCategory | string;
+  sensorType: SensorType | string;
+  unit?: string | null;
+  lastNumericValue?: number | null;
   currentValue?: number | null;
+  lastTextValue?: string | null;
   stringValue?: string | null;
   minValue?: number | null;
   maxValue?: number | null;
   warningThreshold?: number | null;
   criticalThreshold?: number | null;
-  availability: SensorAvailabilityState;
-  quality: SensorQuality;
+  lastAvailabilityState?: SensorAvailabilityState;
+  availability?: SensorAvailabilityState;
+  lastQuality?: SensorQuality;
+  quality?: SensorQuality;
   lastCollectedAtUtc?: string | null;
   isFavorite?: boolean;
+  isEnabled?: boolean;
+}
+
+export interface SensorTreeCategoryGroup {
+  category: string;
+  count: number;
+  sensors: SensorNode[];
 }
 
 export interface SensorTreeDevice {
@@ -320,11 +450,21 @@ export interface SensorTreeDevice {
   }>;
 }
 
+export interface SensorReadingDto {
+  collectedAtUtc: string;
+  numericValue?: number | null;
+  textValue?: string | null;
+  availabilityState?: SensorAvailabilityState;
+  quality?: SensorQuality;
+  statusMessage?: string | null;
+}
+
 export interface TelemetryPoint {
   timestampUtc: string;
   value: number | null;
   minValue?: number | null;
   maxValue?: number | null;
+  sampleCount?: number;
   availability?: SensorAvailabilityState;
 }
 
@@ -368,61 +508,94 @@ export interface InventoryAssetRecord {
   approvedComponents?: HardwareComponentItem[];
 }
 
+export interface HardwareChangeLineItem {
+  id: string;
+  category?: HardwareComponentCategory | string;
+  changeType: HardwareChangeType | string;
+  componentKey?: string | null;
+  componentName?: string | null;
+  description?: string | null;
+  confidenceScore?: number;
+  oldSummary?: string | null;
+  newSummary?: string | null;
+  previousValueJson?: string | null;
+  newValueJson?: string | null;
+}
+
 export interface HardwareChangeItem {
   id: string;
   deviceId: string;
-  deviceName: string;
-  companyName?: string;
-  componentCategory: HardwareComponentCategory;
-  componentName: string;
-  changeType: HardwareChangeType;
+  deviceHostname?: string | null;
+  deviceName?: string | null;
+  companyName?: string | null;
+  summary?: string | null;
+  componentCategory?: HardwareComponentCategory;
+  componentName?: string;
+  changeType?: HardwareChangeType;
   status: HardwareChangeStatus;
   confidenceScore: number;
-  confirmationsCount?: number;
+  confirmationCount?: number;
+  requiredConfirmations?: number;
+  version?: number;
   previousValue?: string | null;
   currentValue?: string | null;
-  previousDetails?: Record<string, string | null>;
-  currentDetails?: Record<string, string | null>;
   detectedAtUtc: string;
+  lastObservedAtUtc?: string | null;
+  reviewedAtUtc?: string | null;
+  reviewedByName?: string | null;
   resolvedAtUtc?: string | null;
   reason?: HardwareChangeReason | null;
+  justification?: string | null;
   decisionNotes?: string | null;
+  responsiblePerson?: string | null;
   responsibleName?: string | null;
+  items?: HardwareChangeLineItem[];
 }
 
 export interface AlertItem {
   id: string;
   deviceId?: string;
-  deviceName?: string;
-  companyName?: string;
+  deviceHostname?: string | null;
+  deviceName?: string | null;
+  companyName?: string | null;
+  sensorId?: string | null;
   ruleId?: string;
   ruleName?: string;
+  category?: string;
   title: string;
   message: string;
   severity: AlertSeverity;
   status: AlertStatus;
+  currentValue?: number | null;
   metricValue?: number | null;
   thresholdValue?: number | null;
+  triggerCount?: number;
   unit?: string;
-  triggeredAtUtc: string;
+  openedAtUtc?: string;
+  triggeredAtUtc?: string;
+  lastTriggeredAtUtc?: string;
   acknowledgedAtUtc?: string | null;
   acknowledgedBy?: string | null;
   resolvedAtUtc?: string | null;
   silencedUntilUtc?: string | null;
+  resolutionNotes?: string | null;
 }
 
 export interface AlertRuleItem {
   id: string;
   name: string;
-  description?: string;
-  sensorCategory: SensorCategory;
-  metricKey: string;
-  operator: string;
-  threshold: number;
-  durationSeconds: number;
+  description?: string | null;
+  ruleType: string;
+  sensorCategory?: SensorCategory | null;
+  sensorType?: SensorType | null;
+  sensorKeyPattern?: string | null;
+  thresholdValue?: number | null;
+  hysteresisValue?: number | null;
+  cooldownMinutes?: number;
   severity: AlertSeverity;
   isEnabled: boolean;
   companyId?: string | null;
+  deviceId?: string | null;
 }
 
 export interface DeviceEventItem {
@@ -536,41 +709,78 @@ export interface AgentItem {
   osVersion?: string;
 }
 
+export interface UserRoleRef {
+  code: string;
+  name: string;
+}
+
 export interface UserItem {
   id: string;
+  tenantId?: string;
   fullName: string;
   email: string;
-  role: string;
+  role?: string;
+  roles?: Array<UserRoleRef | string>;
+  isSuperAdmin?: boolean;
+  mfaEnabled?: boolean;
   companyId?: string | null;
   companyName?: string | null;
   isActive: boolean;
+  lastLoginAtUtc?: string | null;
   lastLoginUtc?: string | null;
   createdAtUtc?: string;
 }
 
 export interface AuditLogItem {
   id: string;
-  timestampUtc: string;
-  actorName: string;
-  actorEmail?: string;
+  occurredAtUtc?: string;
+  timestampUtc?: string;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  userName?: string | null;
+  userEmail?: string | null;
   action: string;
   entityType: string;
-  entityId?: string;
-  companyName?: string;
-  ipAddress?: string;
-  details?: string;
+  entityId?: string | null;
+  companyName?: string | null;
+  ipAddress?: string | null;
+  details?: string | null;
+  metadataJson?: string | null;
 }
 
-export interface PlatformHealth {
-  status: string;
-  checkedAtUtc?: string;
-  uptimeSeconds?: number;
-  databaseStatus?: string;
-  signalRConnections?: number;
-  activeAgents?: number;
-  queueBacklog?: number;
-  version?: string;
-  checks?: Array<{ name: string; status: string; durationMs?: number; description?: string }>;
+export interface PlatformObservability {
+  timestampUtc?: string;
+  databaseProvider?: string;
+  counts?: {
+    devices?: number;
+    sensors?: number;
+    readingsLastHour?: number;
+    heartbeatsLastHour?: number;
+    pendingNotifications?: number;
+    failedNotifications?: number;
+  };
+}
+
+export interface SystemSettingItem {
+  id?: string;
+  key: string;
+  value: string;
+  category: string;
+  description?: string | null;
+  isSecret?: boolean;
+  updatedAtUtc?: string;
+}
+
+export interface SettingsListResponse {
+  settings: SystemSettingItem[];
+  notificationChannels?: Array<{
+    id: string;
+    name: string;
+    channelType: string;
+    target?: string | null;
+    minimumSeverity: AlertSeverity;
+    isEnabled: boolean;
+  }>;
 }
 
 export interface PlatformSettings {

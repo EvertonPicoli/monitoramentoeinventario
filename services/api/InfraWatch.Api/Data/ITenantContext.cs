@@ -23,6 +23,15 @@ public interface ITenantContext
     IDisposable BeginTenantScope(Guid tenantId);
 }
 
+public static class TenantContextExtensions
+{
+    public static Guid? GetScopedCompanyId(this ITenantContext ctx)
+        => ctx.CompanyId.HasValue && !ctx.IsSuperAdmin ? ctx.CompanyId.Value : null;
+
+    public static bool IsCompanyAllowed(this ITenantContext ctx, Guid companyId)
+        => !ctx.CompanyId.HasValue || ctx.IsSuperAdmin || ctx.CompanyId.Value == companyId;
+}
+
 public sealed class TenantContext : ITenantContext
 {
     private readonly Stack<(Guid? TenantId, bool Bypass)> _scopes = new();

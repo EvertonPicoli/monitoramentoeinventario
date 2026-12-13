@@ -34,6 +34,28 @@
           <util:PermissionEx User="LocalSystem" GenericAll="yes" />
         </CreateFolder>
       </Component>
+
+      <!-- Grava bootstrap.ini de forma nativa (sem shell/PowerShell) apenas quando ENROLLMENT_TOKEN é informado.
+           O agente consome uma única vez na primeira inicialização e deleta o arquivo imediatamente. -->
+      <Component Id="BootstrapIniComponent"
+                 Guid="{9C4E2B10-5F71-4D89-A203-6E1D4B8C9F52}"
+                 Condition="NOT Installed AND ENROLLMENT_TOKEN">
+        <CreateFolder />
+        <IniFile Id="BootstrapServerUrlIni"
+                 Action="addLine"
+                 Directory="AGENTDATAFOLDER"
+                 Name="bootstrap.ini"
+                 Section="Bootstrap"
+                 Key="ServerUrl"
+                 Value="[SERVER_URL]" />
+        <IniFile Id="BootstrapEnrollmentTokenIni"
+                 Action="addLine"
+                 Directory="AGENTDATAFOLDER"
+                 Name="bootstrap.ini"
+                 Section="Bootstrap"
+                 Key="EnrollmentToken"
+                 Value="[ENROLLMENT_TOKEN]" />
+      </Component>
     </ComponentGroup>
 
     <!-- Executável principal e registro do Windows Service -->
@@ -73,24 +95,6 @@
         <Exclude Files="$(var.AgentPublishDir)\*.pdb" />
       </Files>
     </ComponentGroup>
-
-    <!-- Grava bootstrap.pending.json apenas quando ENROLLMENT_TOKEN é informado na instalação.
-         O agente consome uma única vez na primeira inicialização e deleta o arquivo imediatamente. -->
-    <SetProperty Id="WriteBootstrapFile"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;@{serverUrl='[SERVER_URL]';enrollmentToken='[ENROLLMENT_TOKEN]'}|ConvertTo-Json -Compress|Out-File '[AGENTDATAFOLDER]bootstrap.pending.json' -Enc utf8&quot;"
-                 Before="WriteBootstrapFile"
-                 Sequence="execute" />
-
-    <CustomAction Id="WriteBootstrapFile"
-                  BinaryRef="Wix4UtilCA_X64"
-                  DllEntry="WixQuietExec64"
-                  Execute="deferred"
-                  Impersonate="no"
-                  Return="ignore" />
-
-    <InstallExecuteSequence>
-      <Custom Action="WriteBootstrapFile" Before="StartServices" Condition="NOT Installed AND ENROLLMENT_TOKEN" />
-    </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="InfraWatch Enterprise Agent" Level="1">
       <ComponentGroupRef Id="AgentDataComponents" />

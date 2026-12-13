@@ -18,8 +18,25 @@ public sealed class AgentAuthService(InfraWatchDbContext db, ITenantContext tena
         CreateEnrollmentTokenRequest request,
         CancellationToken ct = default)
     {
+        if (!tenantContext.IsCompanyAllowed(companyId))
+            throw new DomainException("FORBIDDEN", "Acesso negado à empresa informada.", StatusCodes.Status403Forbidden);
+
         var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == companyId, ct)
             ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
+
+        if (request.SiteId.HasValue)
+        {
+            var siteExists = await db.Sites.AnyAsync(s => s.Id == request.SiteId.Value && s.CompanyId == company.Id, ct);
+            if (!siteExists)
+                throw new DomainException("INVALID_SITE", "Unidade informada não pertence à empresa.", StatusCodes.Status400BadRequest);
+        }
+
+        if (request.DepartmentId.HasValue)
+        {
+            var deptExists = await db.Departments.AnyAsync(d => d.Id == request.DepartmentId.Value && d.CompanyId == company.Id, ct);
+            if (!deptExists)
+                throw new DomainException("INVALID_DEPARTMENT", "Departamento informado não pertence à empresa.", StatusCodes.Status400BadRequest);
+        }
 
         var plainToken = $"iw_enr_{PasswordHasher.GenerateSecureToken(32)}";
         var tokenHash = PasswordHasher.ComputeSha256Hex(plainToken);
@@ -212,7 +229,7 @@ public sealed class AgentAuthService(InfraWatchDbContext db, ITenantContext tena
     public async Task<bool> TryRegisterBatchAsync(Guid tenantId, Guid deviceId, Guid batchId, string batchType, CancellationToken ct = default)
     {
         if (batchId == Guid.Empty)
-            return true;
+            throw new DomainException("INVALID_BATCH_ID", "BatchId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
 
         var exists = await db.ProcessedBatches.AnyAsync(
             b => b.TenantId == tenantId && b.DeviceId == deviceId && b.BatchId == batchId && b.BatchType == batchType, ct);

@@ -7,6 +7,7 @@ using InfraWatch.Agent.Core.Models;
 using InfraWatch.Agent.Core.Normalization;
 using InfraWatch.Agent.Storage.Credentials;
 using InfraWatch.Agent.Storage.Queue;
+using InfraWatch.Agent.Transport.Http;
 using InfraWatch.Agent.Transport.Update;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
@@ -189,6 +190,58 @@ public sealed class StorageAndSecurityTests : IDisposable
     }
 
     [Fact]
+    public async Task AgentUpdaterService_ShouldRejectRedirectsAndOversizedStreams()
+    {
+        // 1. Handler padrão de transporte/updater deve desabilitar AllowAutoRedirect
+        using var secureHandler = HttpAgentTransport.CreateSecureHandler(new AgentOptions(), allowAutoRedirect: false);
+        Assert.False(secureHandler.AllowAutoRedirect);
+
+        // 2. Rejeita resposta 302 Redirect (evita bypass de allowlist/HTTPS)
+        var redirectHandler = new CustomStatusHttpMessageHandler(HttpStatusCode.Found, Array.Empty<byte>());
+        using var redirectClient = new HttpClient(redirectHandler);
+        var opts = Options.Create(new AgentOptions
+        {
+            DataDirectory = _tempDir,
+            ServerUrl = "https://updates.infrawatch.local"
+        });
+        var updaterRedirect = new AgentUpdaterService(redirectClient, opts, NullLogger<AgentUpdaterService>.Instance);
+
+        var redirectResult = await updaterRedirect.DownloadAndVerifyAsync(new AgentUpdateManifestDto
+        {
+            Version = "1.2.0",
+            DownloadUrl = "https://updates.infrawatch.local/agent.msi",
+            Sha256Checksum = new string('b', 64),
+            FileSizeBytes = 100
+        });
+        Assert.False(redirectResult.IsValid);
+        Assert.Contains("Redirecionamento", redirectResult.FailureReason, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Aborta stream que excede tamanho declarado e remove arquivo temporário
+        var oversizedPayload = new byte[4096];
+        RandomNumberGenerator.Fill(oversizedPayload);
+        var validHash = Convert.ToHexString(SHA256.HashData(oversizedPayload)).ToLowerInvariant();
+        var streamHandler = new StubHttpMessageHandler(oversizedPayload);
+        using var streamClient = new HttpClient(streamHandler);
+        var updaterSize = new AgentUpdaterService(streamClient, opts, NullLogger<AgentUpdaterService>.Instance);
+
+        var oversizedResult = await updaterSize.DownloadAndVerifyAsync(new AgentUpdateManifestDto
+        {
+            Version = "1.2.1",
+            DownloadUrl = "https://updates.infrawatch.local/agent.msi",
+            Sha256Checksum = validHash,
+            FileSizeBytes = 512 // menor que oversizedPayload (4096)
+        });
+        Assert.False(oversizedResult.IsValid);
+
+        var updatesDir = Path.Combine(_tempDir, "updates");
+        if (Directory.Exists(updatesDir))
+        {
+            var leftoverFiles = Directory.GetFiles(updatesDir, "*1.2.1*.msi");
+            Assert.Empty(leftoverFiles);
+        }
+    }
+
+    [Fact]
     public void EventLogSanitizer_ShouldRedactCredentials()
     {
         var sanitized = WindowsEventLogCollector.SanitizeMessage("Service failed with password=MySecret123\r\nand token: abc999");
@@ -221,6 +274,22 @@ public sealed class StorageAndSecurityTests : IDisposable
             {
                 Content = new ByteArrayContent(content)
             };
+            return Task.FromResult(resp);
+        }
+    }
+
+    private sealed class CustomStatusHttpMessageHandler(HttpStatusCode statusCode, byte[] content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var resp = new HttpResponseMessage(statusCode)
+            {
+                Content = new ByteArrayContent(content)
+            };
+            if (statusCode == HttpStatusCode.Found)
+            {
+                resp.Headers.Location = new Uri("http://evil.example.com/malicious.msi");
+            }
             return Task.FromResult(resp);
         }
     }

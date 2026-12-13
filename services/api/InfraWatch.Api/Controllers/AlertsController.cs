@@ -23,15 +23,19 @@ public sealed class AlertsController(
     [RequirePermission(Security.Permissions.AlertsRead)]
     public async Task<IActionResult> List(
         [FromQuery] Guid? deviceId,
+        [FromQuery] Guid? companyId,
         [FromQuery] AlertStatus? status,
         [FromQuery] AlertSeverity? severity,
         [FromQuery] int take = 100,
         CancellationToken ct = default)
     {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
         var query = db.AlertInstances
             .Include(a => a.Device)
             .AsQueryable();
 
+        if (scopedCompanyId.HasValue) query = query.Where(a => a.Device != null && a.Device.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue) query = query.Where(a => a.Device != null && a.Device.CompanyId == companyId.Value);
         if (deviceId.HasValue) query = query.Where(a => a.DeviceId == deviceId.Value);
         if (status.HasValue) query = query.Where(a => a.Status == status.Value);
         if (severity.HasValue) query = query.Where(a => a.Severity == severity.Value);
@@ -86,9 +90,16 @@ public sealed class AlertsController(
 
     [HttpGet("rules")]
     [RequirePermission(Security.Permissions.AlertsRead)]
-    public async Task<IActionResult> ListRules(CancellationToken ct)
+    public async Task<IActionResult> ListRules([FromQuery] Guid? companyId, CancellationToken ct = default)
     {
-        var rules = await db.AlertRules.OrderBy(r => r.Name).ToListAsync(ct);
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.AlertRules.AsQueryable();
+        if (scopedCompanyId.HasValue)
+            query = query.Where(r => r.CompanyId == null || r.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue)
+            query = query.Where(r => r.CompanyId == companyId.Value);
+
+        var rules = await query.OrderBy(r => r.Name).ToListAsync(ct);
         return Ok(rules);
     }
 
@@ -99,10 +110,34 @@ public sealed class AlertsController(
         if (!tenantContext.TenantId.HasValue)
             throw new DomainException("TENANT_REQUIRED", "Tenant obrigatório.");
 
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        Guid? effectiveCompanyId = request.CompanyId;
+
+        if (scopedCompanyId.HasValue)
+        {
+            if (request.CompanyId.HasValue && request.CompanyId.Value != scopedCompanyId.Value)
+                throw new DomainException("FORBIDDEN", "Acesso negado à empresa informada.", StatusCodes.Status403Forbidden);
+            effectiveCompanyId = scopedCompanyId.Value;
+        }
+
+        if (effectiveCompanyId.HasValue)
+        {
+            var companyExists = await db.Companies.AnyAsync(c => c.Id == effectiveCompanyId.Value, ct);
+            if (!companyExists)
+                throw new DomainException("COMPANY_NOT_FOUND", "Empresa informada não encontrada.", StatusCodes.Status404NotFound);
+        }
+
+        if (request.DeviceId.HasValue)
+        {
+            var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == request.DeviceId.Value, ct);
+            if (device is null || (effectiveCompanyId.HasValue && device.CompanyId != effectiveCompanyId.Value))
+                throw new DomainException("DEVICE_NOT_FOUND", "Equipamento informado não encontrado no escopo.", StatusCodes.Status404NotFound);
+        }
+
         var rule = new AlertRule
         {
             TenantId = tenantContext.TenantId.Value,
-            CompanyId = request.CompanyId,
+            CompanyId = effectiveCompanyId,
             DeviceId = request.DeviceId,
             Name = request.Name.Trim(),
             Description = request.Description?.Trim(),

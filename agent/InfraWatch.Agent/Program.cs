@@ -84,7 +84,7 @@ public static class Program
         }).ConfigurePrimaryHttpMessageHandler(sp =>
         {
             var opts = sp.GetRequiredService<IOptions<AgentOptions>>().Value;
-            return HttpAgentTransport.CreateSecureHandler(opts);
+            return HttpAgentTransport.CreateSecureHandler(opts, allowAutoRedirect: false);
         });
 
         // Orquestração e Diagnóstico

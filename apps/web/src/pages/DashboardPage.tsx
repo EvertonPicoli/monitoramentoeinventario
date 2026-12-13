@@ -5,26 +5,25 @@ import type * as echarts from 'echarts';
 import {
   AlertTriangle,
   Bell,
-  Building2,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
-  Flame,
   GitCompareArrows,
-  HardDrive,
   Monitor,
   RefreshCw,
+  RotateCcw,
+  Server,
   ShieldAlert,
-  ShieldOff,
+  Stethoscope,
   WifiOff,
   XCircle,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatDateTime, formatRelativeTime } from '@/lib/format';
+import { formatDateTime, formatPercent, formatRelativeTime, healthScoreColor } from '@/lib/format';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { EChart } from '@/components/ui/EChart';
-import { AlertSeverityBadge, AlertStatusBadge } from '@/components/ui/StatusBadge';
+import { AlertSeverityBadge, AlertStatusBadge, DeviceStatusBadge } from '@/components/ui/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type { DashboardSummary } from '@/types/api';
 
@@ -43,8 +42,32 @@ export function DashboardPage() {
 
   const data = summaryQuery.data;
 
+  const totalDevices = data?.fleet?.totalDevices ?? 0;
+  const onlineDevices = data?.fleet?.online ?? 0;
+  const offlineDevices = data?.fleet?.offline ?? 0;
+  const warningDevices = data?.fleet?.warning ?? 0;
+  const criticalDevices = data?.fleet?.critical ?? 0;
+  const serversCount = data?.fleet?.servers ?? 0;
+  const workstationsCount = data?.fleet?.workstations ?? 0;
+  const pendingRebootCount = data?.fleet?.pendingReboot ?? 0;
+
+  const avgOperationalHealth = data?.scores?.averageOperationalHealth ?? 0;
+  const avgPatrimonialCompliance = data?.scores?.averagePatrimonialCompliance ?? 0;
+
+  const totalOpenAlerts = data?.alerts?.totalOpen ?? 0;
+  const criticalAlerts = data?.alerts?.critical ?? 0;
+  const warningAlerts = data?.alerts?.warning ?? 0;
+
+  const pendingHardwareChanges = data?.inventory?.pendingHardwareChangesCount ?? 0;
+  const expiringWarranties = data?.inventory?.expiringWarranties30Days ?? 0;
+  const activeDiagnosticFindings = data?.diagnostics?.activeHighSeverityFindings ?? 0;
+
+  const topRiskDevices = data?.topRiskDevices ?? [];
+  const osDistribution = data?.osDistribution ?? [];
+  const healthTrend = data?.healthTrend ?? [];
+  const recentIncidents = data?.recentIncidents ?? [];
+
   const statusChartOption = useMemo<echarts.EChartsOption>(() => {
-    if (!data) return {};
     return {
       tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
       legend: { bottom: 0, icon: 'circle', itemWidth: 10, itemHeight: 10 },
@@ -58,25 +81,24 @@ export function DashboardPage() {
           avoidLabelOverlap: true,
           label: { show: false },
           data: [
-            { value: data.onlineDevices, name: 'Online' },
-            { value: data.warningDevices, name: 'Alerta' },
-            { value: data.criticalDevices, name: 'Crítico' },
-            { value: data.offlineDevices, name: 'Offline' },
+            { value: onlineDevices, name: 'Online' },
+            { value: warningDevices, name: 'Alerta' },
+            { value: criticalDevices, name: 'Crítico' },
+            { value: offlineDevices, name: 'Offline' },
           ],
         },
       ],
     };
-  }, [data]);
+  }, [onlineDevices, warningDevices, criticalDevices, offlineDevices]);
 
   const osChartOption = useMemo<echarts.EChartsOption>(() => {
-    const items = data?.osDistribution ?? [];
     return {
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       grid: { left: 12, right: 20, top: 16, bottom: 16, containLabel: true },
       xAxis: { type: 'value', minInterval: 1 },
       yAxis: {
         type: 'category',
-        data: items.map((i) => i.name),
+        data: osDistribution.map((i) => i.name),
         axisLabel: { width: 130, overflow: 'truncate' },
       },
       series: [
@@ -85,20 +107,19 @@ export function DashboardPage() {
           type: 'bar',
           barMaxWidth: 24,
           itemStyle: { color: '#2563eb', borderRadius: [0, 6, 6, 0] },
-          data: items.map((i) => i.count),
+          data: osDistribution.map((i) => i.count),
         },
       ],
     };
-  }, [data]);
+  }, [osDistribution]);
 
   const healthTrendOption = useMemo<echarts.EChartsOption>(() => {
-    const points = data?.healthTrend ?? [];
     return {
       tooltip: { trigger: 'axis' },
       grid: { left: 16, right: 20, top: 20, bottom: 28, containLabel: true },
       xAxis: {
         type: 'category',
-        data: points.map((p) => formatDateTime(p.timestampUtc)),
+        data: healthTrend.map((p) => formatDateTime(p.timestampUtc)),
         axisLabel: { rotate: 0 },
       },
       yAxis: {
@@ -127,11 +148,11 @@ export function DashboardPage() {
               ],
             },
           },
-          data: points.map((p) => p.averageHealth),
+          data: healthTrend.map((p) => p.averageHealth),
         },
       ],
     };
-  }, [data]);
+  }, [healthTrend]);
 
   if (summaryQuery.isLoading) {
     return <LoadingState message="Carregando visão geral executiva..." />;
@@ -167,105 +188,84 @@ export function DashboardPage() {
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         <KpiCard
-          title="Empresas Ativas"
-          value={data.totalCompanies}
-          icon={<Building2 className="h-5 w-5" />}
-          tone="info"
-          onClick={() => navigate('/companies')}
-        />
-        <KpiCard
           title="Total de Equipamentos"
-          value={data.totalDevices}
-          subtitle={
-            data.averageHealthScore !== undefined
-              ? `Saúde média: ${data.averageHealthScore.toFixed(0)}/100`
-              : undefined
-          }
+          value={totalDevices}
+          subtitle={`Saúde média: ${avgOperationalHealth.toFixed(0)}/100`}
           icon={<Monitor className="h-5 w-5" />}
           tone="default"
           onClick={() => navigate('/devices')}
         />
         <KpiCard
           title="Online"
-          value={data.onlineDevices}
+          value={onlineDevices}
+          subtitle={`${workstationsCount} estações · ${serversCount} servidores`}
           icon={<CheckCircle2 className="h-5 w-5" />}
           tone="normal"
           onClick={() => navigate('/devices?status=Online')}
         />
         <KpiCard
           title="Em Alerta / Crítico"
-          value={`${data.warningDevices} / ${data.criticalDevices}`}
+          value={`${warningDevices} / ${criticalDevices}`}
           subtitle="Atenção imediata"
           icon={<XCircle className="h-5 w-5" />}
-          tone={data.criticalDevices > 0 ? 'critical' : data.warningDevices > 0 ? 'warning' : 'normal'}
+          tone={criticalDevices > 0 ? 'critical' : warningDevices > 0 ? 'warning' : 'normal'}
           onClick={() => navigate('/devices?status=Critical')}
         />
         <KpiCard
           title="Offline"
-          value={data.offlineDevices}
+          value={offlineDevices}
           icon={<WifiOff className="h-5 w-5" />}
-          tone={data.offlineDevices > 0 ? 'attention' : 'default'}
+          tone={offlineDevices > 0 ? 'attention' : 'default'}
           onClick={() => navigate('/devices?status=Offline')}
+        />
+        <KpiCard
+          title="Conformidade Patrimonial"
+          value={`${avgPatrimonialCompliance.toFixed(0)}%`}
+          subtitle="Índice médio do parque"
+          icon={<ClipboardCheck className="h-5 w-5" />}
+          tone={avgPatrimonialCompliance >= 85 ? 'normal' : 'attention'}
+          onClick={() => navigate('/inventory')}
         />
       </div>
 
       {/* Secondary Risk & Governance KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard
           title="Alertas Abertos"
-          value={data.openAlerts}
+          value={totalOpenAlerts}
+          subtitle={`${criticalAlerts} críticos · ${warningAlerts} alertas`}
           icon={<Bell className="h-5 w-5" />}
-          tone={data.openAlerts > 0 ? 'critical' : 'normal'}
+          tone={criticalAlerts > 0 ? 'critical' : totalOpenAlerts > 0 ? 'warning' : 'normal'}
           onClick={() => navigate('/alerts')}
         />
         <KpiCard
           title="Alterações Pendentes"
-          value={data.pendingHardwareChanges}
+          value={pendingHardwareChanges}
           subtitle="Auditoria de hardware"
           icon={<GitCompareArrows className="h-5 w-5" />}
-          tone={data.pendingHardwareChanges > 0 ? 'warning' : 'normal'}
+          tone={pendingHardwareChanges > 0 ? 'warning' : 'normal'}
           onClick={() => navigate('/changes')}
         />
         <KpiCard
-          title="Sem Inventário Aprovado"
-          value={data.devicesWithoutApprovedInventory}
-          icon={<ClipboardCheck className="h-5 w-5" />}
-          tone={data.devicesWithoutApprovedInventory > 0 ? 'attention' : 'normal'}
-          onClick={() => navigate('/inventory')}
-        />
-        <KpiCard
-          title="Garantias Vencendo"
-          value={data.expiringWarranties}
+          title="Garantias (30 dias)"
+          value={expiringWarranties}
           icon={<FileCheck2 className="h-5 w-5" />}
-          tone={data.expiringWarranties > 0 ? 'attention' : 'default'}
+          tone={expiringWarranties > 0 ? 'attention' : 'default'}
           onClick={() => navigate('/warranties')}
         />
         <KpiCard
-          title="Discos em Risco (SMART)"
-          value={data.disksAtRisk}
-          icon={<HardDrive className="h-5 w-5" />}
-          tone={data.disksAtRisk > 0 ? 'critical' : 'normal'}
-          onClick={() => navigate('/sensors')}
+          title="Diagnósticos Críticos"
+          value={activeDiagnosticFindings}
+          icon={<Stethoscope className="h-5 w-5" />}
+          tone={activeDiagnosticFindings > 0 ? 'warning' : 'normal'}
+          onClick={() => navigate('/diagnostics')}
         />
         <KpiCard
-          title="Temperatura Alta"
-          value={data.highTemperatureDevices}
-          icon={<Flame className="h-5 w-5" />}
-          tone={data.highTemperatureDevices > 0 ? 'warning' : 'normal'}
-          onClick={() => navigate('/monitoring')}
-        />
-        <KpiCard
-          title="Disco Cheio"
-          value={data.fullDiskDevices}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          tone={data.fullDiskDevices > 0 ? 'warning' : 'normal'}
-          onClick={() => navigate('/monitoring')}
-        />
-        <KpiCard
-          title="Antivírus Desativado"
-          value={data.antivirusDisabledDevices}
-          icon={<ShieldOff className="h-5 w-5" />}
-          tone={data.antivirusDisabledDevices > 0 ? 'critical' : 'normal'}
+          title="Reinício Pendente"
+          value={pendingRebootCount}
+          subtitle={`${serversCount} servidores monitorados`}
+          icon={pendingRebootCount > 0 ? <RotateCcw className="h-5 w-5" /> : <Server className="h-5 w-5" />}
+          tone={pendingRebootCount > 0 ? 'attention' : 'default'}
           onClick={() => navigate('/devices')}
         />
       </div>
@@ -279,7 +279,7 @@ export function DashboardPage() {
           <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
             Distribuição atual do parque monitorado
           </p>
-          {data.totalDevices === 0 ? (
+          {totalDevices === 0 ? (
             <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
               Nenhum equipamento cadastrado ainda.
             </div>
@@ -295,7 +295,7 @@ export function DashboardPage() {
           <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
             Versões Windows detectadas pelos agentes
           </p>
-          {data.osDistribution.length === 0 ? (
+          {osDistribution.length === 0 ? (
             <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
               Sem dados de sistemas operacionais coletados.
             </div>
@@ -311,7 +311,7 @@ export function DashboardPage() {
           <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
             Índice médio consolidado (0 a 100)
           </p>
-          {data.healthTrend.length === 0 ? (
+          {healthTrend.length === 0 ? (
             <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
               Aguardando histórico de telemetria para série temporal.
             </div>
@@ -319,6 +319,73 @@ export function DashboardPage() {
             <EChart option={healthTrendOption} height={250} />
           )}
         </div>
+      </div>
+
+      {/* Top Risk Devices */}
+      <div className="iw-card overflow-hidden">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-orange-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Equipamentos com Maior Risco Operacional
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/devices')}
+            className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+          >
+            Ver todos os equipamentos
+          </button>
+        </div>
+
+        {topRiskDevices.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              title="Nenhum equipamento monitorado"
+              description="Conecte agentes Windows para acompanhar o ranking de saúde e risco do parque."
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+                <tr>
+                  <th className="px-5 py-3 font-semibold">Equipamento</th>
+                  <th className="px-5 py-3 font-semibold">Status</th>
+                  <th className="px-5 py-3 font-semibold">Saúde</th>
+                  <th className="px-5 py-3 font-semibold">CPU</th>
+                  <th className="px-5 py-3 font-semibold">Memória</th>
+                  <th className="px-5 py-3 font-semibold">Disco Máx.</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {topRiskDevices.map((dev) => (
+                  <tr key={dev.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-5 py-3">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/devices/${dev.id}`)}
+                        className="font-mono text-xs font-semibold text-brand-600 hover:underline dark:text-brand-400"
+                      >
+                        {dev.hostname}
+                      </button>
+                    </td>
+                    <td className="px-5 py-3">
+                      <DeviceStatusBadge status={dev.status} />
+                    </td>
+                    <td className={`px-5 py-3 font-mono text-xs font-bold ${healthScoreColor(dev.lastHealthScore ?? 100)}`}>
+                      {dev.lastHealthScore != null ? `${dev.lastHealthScore}/100` : '—'}
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastCpuUsagePercent)}</td>
+                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastMemoryUsagePercent)}</td>
+                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastHighestDiskUsagePercent)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Recent Incidents */}
@@ -339,7 +406,7 @@ export function DashboardPage() {
           </button>
         </div>
 
-        {data.recentIncidents.length === 0 ? (
+        {recentIncidents.length === 0 ? (
           <div className="p-6">
             <EmptyState
               title="Nenhum incidente recente registrado"
@@ -360,11 +427,8 @@ export function DashboardPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {data.recentIncidents.map((inc) => (
-                  <tr
-                    key={inc.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                  >
+                {recentIncidents.map((inc) => (
+                  <tr key={inc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-5 py-3 font-medium text-slate-900 dark:text-slate-100">
                       {inc.title}
                     </td>
@@ -375,10 +439,10 @@ export function DashboardPage() {
                           onClick={() => navigate(`/devices/${inc.deviceId}`)}
                           className="font-mono text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
                         >
-                          {inc.deviceName}
+                          {inc.deviceHostname || inc.deviceName || '—'}
                         </button>
                       ) : (
-                        <span className="font-mono text-xs">{inc.deviceName}</span>
+                        <span className="font-mono text-xs">{inc.deviceHostname || inc.deviceName || '—'}</span>
                       )}
                     </td>
                     <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
@@ -391,7 +455,7 @@ export function DashboardPage() {
                       <AlertStatusBadge status={inc.status} />
                     </td>
                     <td className="px-5 py-3 text-xs text-slate-500 dark:text-slate-400">
-                      {formatRelativeTime(inc.occurredAtUtc)}
+                      {formatRelativeTime(inc.occurredAtUtc || inc.openedAtUtc)}
                     </td>
                   </tr>
                 ))}

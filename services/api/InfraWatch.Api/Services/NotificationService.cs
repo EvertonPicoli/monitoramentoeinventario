@@ -95,7 +95,8 @@ public sealed class NotificationService(
                 {
                     await SendWebhookWithSsrfProtectionAsync(delivery, ct);
                 }
-                else if (string.Equals(delivery.ChannelType, "Smtp", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(delivery.ChannelType, "Smtp", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(delivery.ChannelType, "Email", StringComparison.OrdinalIgnoreCase))
                 {
                     await SendSmtpAsync(delivery, ct);
                 }
@@ -240,5 +241,5 @@ public sealed class NotificationService(
         return true;
     }
 
-    private sealed class SsrfBlockedException(string message) : Exception(message);
+    public sealed class SsrfBlockedException(string message) : Exception(message);
 }

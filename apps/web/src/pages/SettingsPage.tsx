@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Activity, CheckCircle2, RefreshCw, Save, Server, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, RefreshCw, Save, XCircle } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { formatUptime } from '@/lib/format';
+import { formatDateTime } from '@/lib/format';
 import { SemanticBadge } from '@/components/ui/StatusBadge';
-import type { MonitoringProfile, PlatformHealth, PlatformSettings } from '@/types/api';
+import type {
+  MonitoringProfile,
+  PlatformObservability,
+  PlatformSettings,
+  SettingsListResponse,
+} from '@/types/api';
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   retentionTelemetryDays: 90,
@@ -20,32 +25,79 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [message, setMessage] = useState<string | null>(null);
 
-  const healthQuery = useQuery({
-    queryKey: ['platform-health'],
-    queryFn: () => api.get<PlatformHealth>('/api/v1/settings/health'),
+  const observabilityQuery = useQuery({
+    queryKey: ['platform-observability'],
+    queryFn: () => api.get<PlatformObservability>('/api/v1/platform/observability'),
     refetchInterval: 30_000,
     retry: 1,
   });
 
   const settingsQuery = useQuery({
     queryKey: ['platform-settings'],
-    queryFn: () => api.get<PlatformSettings>('/api/v1/settings'),
+    queryFn: () => api.get<SettingsListResponse>('/api/v1/settings'),
     retry: 1,
   });
 
   useEffect(() => {
-    if (settingsQuery.data) {
-      setSettings(settingsQuery.data);
-    }
+    const items = settingsQuery.data?.settings;
+    if (!Array.isArray(items) || items.length === 0) return;
+
+    const map = new Map(items.map((item) => [item.key, item.value]));
+    setSettings((prev) => ({
+      retentionTelemetryDays: Number(map.get('retention.telemetry_days')) || prev.retentionTelemetryDays,
+      retentionEventsDays: Number(map.get('retention.events_days')) || prev.retentionEventsDays,
+      retentionAuditDays: Number(map.get('retention.audit_days')) || prev.retentionAuditDays,
+      offlineThresholdSeconds: Number(map.get('monitoring.offline_threshold_seconds')) || prev.offlineThresholdSeconds,
+      defaultMonitoringProfile:
+        (map.get('monitoring.default_profile') as MonitoringProfile) || prev.defaultMonitoringProfile,
+      hardwareChangeConfirmationsRequired:
+        Number(map.get('inventory.change_confirmations_required')) || prev.hardwareChangeConfirmationsRequired,
+      allowSelfEnrollment:
+        map.has('enrollment.allow_self_enrollment')
+          ? map.get('enrollment.allow_self_enrollment') === 'true'
+          : prev.allowSelfEnrollment,
+    }));
   }, [settingsQuery.data]);
 
   const saveMutation = useMutation({
-    mutationFn: () => api.put('/api/v1/settings', settings),
-    onSuccess: () => setMessage('Configurações da plataforma salvas com sucesso.'),
+    mutationFn: async () => {
+      const payloads = [
+        { key: 'retention.telemetry_days', value: String(settings.retentionTelemetryDays), category: 'Retention' },
+        { key: 'retention.events_days', value: String(settings.retentionEventsDays), category: 'Retention' },
+        { key: 'retention.audit_days', value: String(settings.retentionAuditDays), category: 'Retention' },
+        {
+          key: 'monitoring.offline_threshold_seconds',
+          value: String(settings.offlineThresholdSeconds),
+          category: 'Monitoring',
+        },
+        {
+          key: 'monitoring.default_profile',
+          value: settings.defaultMonitoringProfile,
+          category: 'Monitoring',
+        },
+        {
+          key: 'inventory.change_confirmations_required',
+          value: String(settings.hardwareChangeConfirmationsRequired),
+          category: 'Inventory',
+        },
+        {
+          key: 'enrollment.allow_self_enrollment',
+          value: String(settings.allowSelfEnrollment),
+          category: 'Security',
+        },
+      ];
+
+      await Promise.all(payloads.map((item) => api.put('/api/v1/settings', item)));
+    },
+    onSuccess: () => {
+      setMessage('Configurações da plataforma salvas com sucesso.');
+      void settingsQuery.refetch();
+    },
     onError: (err) => setMessage(err instanceof ApiError ? err.message : 'Erro ao salvar configurações.'),
   });
 
-  const health = healthQuery.data;
+  const obs = observabilityQuery.data;
+  const counts = obs?.counts;
 
   return (
     <div className="space-y-6">
@@ -67,48 +119,57 @@ export function SettingsPage() {
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Observabilidade da Plataforma
               </h2>
-              <p className="text-xs text-slate-500">Saúde em tempo real da API, banco de dados e SignalR</p>
+              <p className="text-xs text-slate-500">
+                Saúde em tempo real da API, banco de dados e telemetria
+                {obs?.timestampUtc ? ` · Atualizado em ${formatDateTime(obs.timestampUtc)}` : ''}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {health?.status?.toLowerCase() === 'healthy' ? (
-              <SemanticBadge tone="normal" label="Saudável" icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
-            ) : healthQuery.isError ? (
+            {observabilityQuery.isError ? (
               <SemanticBadge tone="critical" label="Indisponível" icon={<XCircle className="h-3.5 w-3.5" />} />
             ) : (
-              <SemanticBadge tone="info" label={health?.status || 'Verificando'} icon={<Server className="h-3.5 w-3.5" />} />
+              <SemanticBadge tone="normal" label="Operacional" icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
             )}
             <button
               type="button"
-              onClick={() => void healthQuery.refetch()}
+              onClick={() => void observabilityQuery.refetch()}
               className="iw-btn-secondary px-3 py-1.5 text-xs"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${healthQuery.isFetching ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${observabilityQuery.isFetching ? 'animate-spin' : ''}`} />
               Atualizar
             </button>
           </div>
         </div>
 
-        <dl className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3 lg:grid-cols-5">
+        <dl className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
             <dt className="text-xs text-slate-500">Banco de Dados</dt>
-            <dd className="mt-1 font-mono text-sm font-semibold">{health?.databaseStatus || '—'}</dd>
+            <dd className="mt-1 truncate font-mono text-xs font-semibold">
+              {obs?.databaseProvider?.split('.').pop() || '—'}
+            </dd>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <dt className="text-xs text-slate-500">Agentes Ativos</dt>
-            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{health?.activeAgents ?? '—'}</dd>
+            <dt className="text-xs text-slate-500">Equipamentos</dt>
+            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{counts?.devices ?? '—'}</dd>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <dt className="text-xs text-slate-500">Conexões SignalR</dt>
-            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{health?.signalRConnections ?? '—'}</dd>
+            <dt className="text-xs text-slate-500">Sensores Ativos</dt>
+            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{counts?.sensors ?? '—'}</dd>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <dt className="text-xs text-slate-500">Uptime API</dt>
-            <dd className="mt-1 font-mono text-sm font-semibold">{formatUptime(health?.uptimeSeconds)}</dd>
+            <dt className="text-xs text-slate-500">Leituras (1h)</dt>
+            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{counts?.readingsLastHour ?? '—'}</dd>
           </div>
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <dt className="text-xs text-slate-500">Versão</dt>
-            <dd className="mt-1 font-mono text-sm font-semibold">{health?.version || '1.0.0'}</dd>
+            <dt className="text-xs text-slate-500">Heartbeats (1h)</dt>
+            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">{counts?.heartbeatsLastHour ?? '—'}</dd>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+            <dt className="text-xs text-slate-500">Notif. Pendentes / Falhas</dt>
+            <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">
+              {counts ? `${counts.pendingNotifications ?? 0} / ${counts.failedNotifications ?? 0}` : '—'}
+            </dd>
           </div>
         </dl>
       </div>

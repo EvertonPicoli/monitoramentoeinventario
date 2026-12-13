@@ -6,7 +6,8 @@ ARG API_PROJECT=services/api/InfraWatch.Api/InfraWatch.Api.csproj
 WORKDIR /src
 
 # Copia código backend para restore e publish determinísticos
-COPY src/backend/ ./src/backend/
+COPY shared/ ./shared/
+COPY services/api/ ./services/api/
 
 RUN dotnet restore "${API_PROJECT}" --locked-mode 2>/dev/null || dotnet restore "${API_PROJECT}"
 RUN dotnet publish "${API_PROJECT}" \

@@ -18,15 +18,18 @@ import {
   SENSOR_AVAILABILITY_LABEL,
   SENSOR_CATEGORY_LABEL,
 } from '@/lib/format';
-import { EChart } from '@/components/ui/EChart';
 import { DeviceStatusBadge, SensorAvailabilityBadge } from '@/components/ui/StatusBadge';
+import { EChart } from '@/components/ui/EChart';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
+  DeviceStatus,
+  DeviceSummary,
+  PagedResult,
   SensorAvailabilityState,
   SensorCategory,
   SensorNode,
-  SensorTreeDevice,
-  TelemetryPoint,
+  SensorReadingDto,
+  SensorTreeCategoryGroup,
   TimeRangePreset,
 } from '@/types/api';
 
@@ -41,6 +44,16 @@ function loadFavorites(): string[] {
   }
 }
 
+interface GroupedDeviceNode {
+  deviceId: string;
+  deviceName: string;
+  status: DeviceStatus;
+  categories: Array<{
+    category: string;
+    sensors: SensorNode[];
+  }>;
+}
+
 export function SensorsPage() {
   const { selectedCompanyId } = useAuth();
   const [search, setSearch] = useState('');
@@ -52,24 +65,35 @@ export function SensorsPage() {
   const [selectedSensor, setSelectedSensor] = useState<SensorNode | null>(null);
   const [period, setPeriod] = useState<TimeRangePreset>('24h');
 
+  const devicesQuery = useQuery({
+    queryKey: ['devices', 'sensors-lookup', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<PagedResult<DeviceSummary> | DeviceSummary[]>('/api/v1/devices', {
+        companyId: selectedCompanyId || undefined,
+        pageSize: 200,
+      });
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    staleTime: 60_000,
+  });
+
   const treeQuery = useQuery({
     queryKey: ['sensors-tree', selectedCompanyId],
     queryFn: async () => {
-      const res = await api.get<SensorTreeDevice[] | { items: SensorTreeDevice[] }>(
-        '/api/v1/sensors/tree',
-        { companyId: selectedCompanyId || undefined }
+      const res = await api.get<SensorTreeCategoryGroup[] | { items?: SensorTreeCategoryGroup[] }>(
+        '/api/v1/sensors/tree'
       );
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     refetchInterval: 20_000,
   });
 
-  const seriesQuery = useQuery({
+  const readingsQuery = useQuery({
     queryKey: ['sensor-series', selectedSensor?.id, period],
     queryFn: async () => {
-      const res = await api.get<TelemetryPoint[] | { points: TelemetryPoint[] }>(
+      const res = await api.get<SensorReadingDto[] | { points?: SensorReadingDto[] }>(
         `/api/v1/sensors/${selectedSensor!.id}/readings`,
-        { range: period }
+        { period }
       );
       return Array.isArray(res) ? res : res?.points ?? [];
     },
@@ -88,39 +112,75 @@ export function SensorsPage() {
     });
   };
 
-  const filteredTree = useMemo(() => {
-    const rawTree = treeQuery.data ?? [];
+  const groupedTree = useMemo<GroupedDeviceNode[]>(() => {
+    const rawGroups = Array.isArray(treeQuery.data) ? treeQuery.data : [];
+    const deviceMap = new Map((devicesQuery.data ?? []).map((d) => [d.id, d]));
+    const allowedDeviceIds = selectedCompanyId ? new Set(deviceMap.keys()) : null;
     const term = search.trim().toLowerCase();
 
-    return rawTree
-      .map((device) => {
-        const components = device.components
-          .map((comp) => {
-            const groups = comp.groups
-              .map((grp) => {
-                const sensors = grp.sensors.filter((s) => {
-                  if (categoryFilter && s.category !== categoryFilter) return false;
-                  if (availabilityFilter && s.availability !== availabilityFilter) return false;
-                  if (onlyFavorites && !favorites.includes(s.id)) return false;
-                  if (term) {
-                    const hay = `${device.deviceName} ${comp.componentName} ${grp.groupName} ${s.name} ${s.sensorKey}`.toLowerCase();
-                    if (!hay.includes(term)) return false;
-                  }
-                  return true;
-                });
-                return { ...grp, sensors };
-              })
-              .filter((g) => g.sensors.length > 0);
-            return { ...comp, groups };
-          })
-          .filter((c) => c.groups.length > 0);
-        return { ...device, components };
-      })
-      .filter((d) => d.components.length > 0);
-  }, [treeQuery.data, search, categoryFilter, availabilityFilter, onlyFavorites, favorites]);
+    const byDevice = new Map<string, Map<string, SensorNode[]>>();
+
+    for (const group of rawGroups) {
+      const cat = group?.category || 'Custom';
+      const sensorsList = Array.isArray(group?.sensors) ? group.sensors : [];
+
+      for (const rawSensor of sensorsList) {
+        if (!rawSensor?.id) continue;
+        if (allowedDeviceIds && !allowedDeviceIds.has(rawSensor.deviceId)) continue;
+
+        const availability = rawSensor.lastAvailabilityState ?? rawSensor.availability ?? 'Unavailable';
+        const sensorCategory = String(rawSensor.category || cat);
+
+        if (categoryFilter && sensorCategory !== categoryFilter) continue;
+        if (availabilityFilter && availability !== availabilityFilter) continue;
+        if (onlyFavorites && !favorites.includes(rawSensor.id) && !rawSensor.isFavorite) continue;
+
+        const dev = deviceMap.get(rawSensor.deviceId);
+        const deviceName = dev?.hostname || rawSensor.deviceName || rawSensor.deviceId.slice(0, 8);
+
+        if (term) {
+          const hay = `${deviceName} ${sensorCategory} ${rawSensor.hardwarePath || ''} ${rawSensor.name} ${rawSensor.sensorKey}`.toLowerCase();
+          if (!hay.includes(term)) continue;
+        }
+
+        const normalizedSensor: SensorNode = {
+          ...rawSensor,
+          category: sensorCategory,
+          deviceName,
+          availability,
+        };
+
+        if (!byDevice.has(rawSensor.deviceId)) {
+          byDevice.set(rawSensor.deviceId, new Map());
+        }
+        const catMap = byDevice.get(rawSensor.deviceId)!;
+        if (!catMap.has(sensorCategory)) {
+          catMap.set(sensorCategory, []);
+        }
+        catMap.get(sensorCategory)!.push(normalizedSensor);
+      }
+    }
+
+    const nodes: GroupedDeviceNode[] = [];
+    byDevice.forEach((catMap, deviceId) => {
+      const dev = deviceMap.get(deviceId);
+      const categories: Array<{ category: string; sensors: SensorNode[] }> = [];
+      catMap.forEach((sensors, category) => {
+        categories.push({ category, sensors });
+      });
+      nodes.push({
+        deviceId,
+        deviceName: dev?.hostname || `Equipamento ${deviceId.slice(0, 8)}`,
+        status: dev?.status ?? 'Online',
+        categories,
+      });
+    });
+
+    return nodes.sort((a, b) => a.deviceName.localeCompare(b.deviceName));
+  }, [treeQuery.data, devicesQuery.data, selectedCompanyId, search, categoryFilter, availabilityFilter, onlyFavorites, favorites]);
 
   const chartOption = useMemo<echarts.EChartsOption>(() => {
-    const points = seriesQuery.data ?? [];
+    const points = readingsQuery.data ?? [];
     const unit = selectedSensor?.unit || '';
     const markLines: Array<{ yAxis: number; name: string; lineStyle: { color: string } }> = [];
     if (selectedSensor?.warningThreshold !== null && selectedSensor?.warningThreshold !== undefined) {
@@ -136,7 +196,7 @@ export function SensorsPage() {
       grid: { left: 16, right: 24, top: 28, bottom: 44, containLabel: true },
       xAxis: {
         type: 'category',
-        data: points.map((p) => formatDateTime(p.timestampUtc)),
+        data: points.map((p) => formatDateTime(p.collectedAtUtc)),
       },
       yAxis: {
         type: 'value',
@@ -148,14 +208,25 @@ export function SensorsPage() {
           type: 'line',
           smooth: true,
           showSymbol: false,
+          connectNulls: false,
           lineStyle: { width: 2.5, color: '#2563eb' },
           areaStyle: { opacity: 0.14, color: '#2563eb' },
-          data: points.map((p) => p.value),
+          data: points.map((p) => (p.numericValue !== undefined ? p.numericValue : null)),
           markLine: markLines.length > 0 ? { symbol: 'none', data: markLines } : undefined,
         },
       ],
     };
-  }, [seriesQuery.data, selectedSensor]);
+  }, [readingsQuery.data, selectedSensor]);
+
+  const formatSensorReading = (sensor: SensorNode) => {
+    const num = sensor.lastNumericValue ?? sensor.currentValue;
+    if (num !== null && num !== undefined) {
+      return `${num.toFixed(1)} ${sensor.unit || ''}`.trim();
+    }
+    const txt = sensor.lastTextValue ?? sensor.stringValue;
+    if (txt) return txt;
+    return 'Indisponível';
+  };
 
   return (
     <div className="space-y-5">
@@ -164,7 +235,7 @@ export function SensorsPage() {
           Explorador Universal de Sensores
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Navegue dinamicamente pela árvore Equipamento → Componente → Grupo → Sensor com séries temporais em tempo real.
+          Navegue dinamicamente pela árvore Equipamento → Categoria → Sensor com séries temporais em tempo real.
         </p>
       </div>
 
@@ -176,7 +247,7 @@ export function SensorsPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar sensor, componente ou equipamento..."
+            placeholder="Buscar sensor, categoria ou equipamento..."
             className="iw-input pl-9"
           />
         </div>
@@ -226,7 +297,7 @@ export function SensorsPage() {
         <LoadingState message="Carregando árvore universal de sensores..." />
       ) : treeQuery.isError ? (
         <ErrorState error={treeQuery.error} onRetry={() => void treeQuery.refetch()} />
-      ) : filteredTree.length === 0 ? (
+      ) : groupedTree.length === 0 ? (
         <EmptyState
           title="Nenhum sensor encontrado"
           description="Nenhum sensor corresponde aos filtros ou os agentes ainda não reportaram descritores de telemetria."
@@ -237,7 +308,7 @@ export function SensorsPage() {
           {/* Tree Panel */}
           <div className="iw-card max-h-[680px] overflow-y-auto p-3 lg:col-span-5">
             <div className="space-y-2">
-              {filteredTree.map((device) => {
+              {groupedTree.map((device) => {
                 const isOpen = expandedDevices[device.deviceId] ?? true;
                 return (
                   <div key={device.deviceId} className="rounded-lg border border-slate-200 dark:border-slate-800">
@@ -263,64 +334,55 @@ export function SensorsPage() {
 
                     {isOpen && (
                       <div className="space-y-2 p-2.5">
-                        {device.components.map((comp) => (
-                          <div key={comp.componentName} className="pl-2">
-                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                              {comp.componentName}
+                        {device.categories.map((catGroup) => (
+                          <div key={catGroup.category} className="border-l border-slate-200 pl-2.5 dark:border-slate-700">
+                            <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              {SENSOR_CATEGORY_LABEL[catGroup.category as SensorCategory] || catGroup.category} ({catGroup.sensors.length})
                             </p>
-                            <div className="mt-1 space-y-1.5">
-                              {comp.groups.map((grp) => (
-                                <div key={grp.groupName} className="border-l border-slate-200 pl-2.5 dark:border-slate-700">
-                                  <p className="mb-1 text-[11px] font-medium text-slate-500">{grp.groupName}</p>
-                                  <div className="space-y-1">
-                                    {grp.sensors.map((sensor) => {
-                                      const isSelected = selectedSensor?.id === sensor.id;
-                                      const isFav = favorites.includes(sensor.id);
-                                      return (
-                                        <div
-                                          key={sensor.id}
-                                          className={cn(
-                                            'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition',
-                                            isSelected
-                                              ? 'bg-brand-600 text-white'
-                                              : 'hover:bg-slate-100 dark:hover:bg-slate-800'
-                                          )}
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() => setSelectedSensor(sensor)}
-                                            className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
-                                          >
-                                            <span className="truncate font-medium">{sensor.name}</span>
-                                            <span className="shrink-0 font-mono tabular-nums">
-                                              {sensor.currentValue !== null && sensor.currentValue !== undefined
-                                                ? `${sensor.currentValue.toFixed(1)} ${sensor.unit || ''}`
-                                                : sensor.stringValue || '—'}
-                                            </span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => toggleFavorite(sensor.id)}
-                                            aria-label="Favoritar sensor"
-                                            className="shrink-0 p-0.5"
-                                          >
-                                            <Star
-                                              className={cn(
-                                                'h-3.5 w-3.5',
-                                                isFav
-                                                  ? 'fill-amber-400 text-amber-400'
-                                                  : isSelected
-                                                    ? 'text-white/70'
-                                                    : 'text-slate-400'
-                                              )}
-                                            />
-                                          </button>
-                                        </div>
-                                      );
-                                    })}
+                            <div className="space-y-1">
+                              {catGroup.sensors.map((sensor) => {
+                                const isSelected = selectedSensor?.id === sensor.id;
+                                const isFav = favorites.includes(sensor.id) || Boolean(sensor.isFavorite);
+                                return (
+                                  <div
+                                    key={sensor.id}
+                                    className={cn(
+                                      'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition',
+                                      isSelected
+                                        ? 'bg-brand-600 text-white'
+                                        : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedSensor(sensor)}
+                                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                                    >
+                                      <span className="truncate font-medium">{sensor.name}</span>
+                                      <span className="shrink-0 font-mono tabular-nums">
+                                        {formatSensorReading(sensor)}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleFavorite(sensor.id)}
+                                      aria-label="Favoritar sensor"
+                                      className="shrink-0 p-0.5"
+                                    >
+                                      <Star
+                                        className={cn(
+                                          'h-3.5 w-3.5',
+                                          isFav
+                                            ? 'fill-amber-400 text-amber-400'
+                                            : isSelected
+                                              ? 'text-white/70'
+                                              : 'text-slate-400'
+                                        )}
+                                      />
+                                    </button>
                                   </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </div>
                         ))}
@@ -349,19 +411,21 @@ export function SensorsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
                   <div>
                     <p className="text-xs text-slate-500">
-                      {selectedSensor.componentName} · {selectedSensor.groupName}
+                      {selectedSensor.deviceName} · {selectedSensor.hardwarePath || selectedSensor.category}
                     </p>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       {selectedSensor.name}
                     </h2>
                     <p className="mt-0.5 font-mono text-[11px] text-slate-400">
-                      {selectedSensor.sensorKey}
+                      {selectedSensor.sensorKey} {selectedSensor.sourceProvider ? `· ${selectedSensor.sourceProvider}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <SensorAvailabilityBadge state={selectedSensor.availability} />
+                    <SensorAvailabilityBadge
+                      state={selectedSensor.lastAvailabilityState ?? selectedSensor.availability ?? 'Unavailable'}
+                    />
                     <div className="flex rounded-lg border border-slate-200 p-0.5 dark:border-slate-700">
-                      {(['15m', '1h', '6h', '24h', '7d', '30d'] as TimeRangePreset[]).map((p) => (
+                      {(['15m', '1h', '6h', '24h', '7d', '30d', '90d'] as TimeRangePreset[]).map((p) => (
                         <button
                           key={p}
                           type="button"
@@ -384,21 +448,19 @@ export function SensorsPage() {
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
                     <p className="text-[11px] text-slate-500">Valor Atual</p>
                     <p className="mt-1 font-mono text-lg font-bold tabular-nums">
-                      {selectedSensor.currentValue !== null && selectedSensor.currentValue !== undefined
-                        ? `${selectedSensor.currentValue.toFixed(2)} ${selectedSensor.unit || ''}`
-                        : selectedSensor.stringValue || '—'}
+                      {formatSensorReading(selectedSensor)}
                     </p>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                    <p className="text-[11px] text-slate-500">Mínimo / Máximo</p>
+                    <p className="text-[11px] text-slate-500">Alerta / Crítico</p>
                     <p className="mt-1 font-mono text-sm font-semibold tabular-nums">
-                      {selectedSensor.minValue?.toFixed(1) ?? '—'} / {selectedSensor.maxValue?.toFixed(1) ?? '—'}
+                      {selectedSensor.warningThreshold?.toFixed(1) ?? '—'} / {selectedSensor.criticalThreshold?.toFixed(1) ?? '—'}
                     </p>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
                     <p className="text-[11px] text-slate-500">Categoria</p>
                     <p className="mt-1 text-sm font-semibold">
-                      {SENSOR_CATEGORY_LABEL[selectedSensor.category] || selectedSensor.category}
+                      {SENSOR_CATEGORY_LABEL[selectedSensor.category as SensorCategory] || selectedSensor.category}
                     </p>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
@@ -409,9 +471,9 @@ export function SensorsPage() {
                   </div>
                 </div>
 
-                {seriesQuery.isLoading ? (
+                {readingsQuery.isLoading ? (
                   <LoadingState message="Carregando série temporal do sensor..." />
-                ) : (seriesQuery.data?.length ?? 0) === 0 ? (
+                ) : (readingsQuery.data?.length ?? 0) === 0 ? (
                   <EmptyState
                     title="Sem leituras históricas neste período"
                     description="Altere a janela temporal ou aguarde novas coletas do agente."

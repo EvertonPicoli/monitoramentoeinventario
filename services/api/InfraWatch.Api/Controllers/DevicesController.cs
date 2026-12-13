@@ -21,6 +21,18 @@ public sealed class DevicesController(
     AgentAuthService agentAuthService,
     AuditService auditService) : ControllerBase
 {
+    private IQueryable<Device> ScopedDevices()
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var q = db.Devices.AsQueryable();
+        if (scopedCompanyId.HasValue)
+            q = q.Where(d => d.CompanyId == scopedCompanyId.Value);
+        return q;
+    }
+
+    private Task<bool> DeviceInScopeAsync(Guid deviceId, CancellationToken ct)
+        => ScopedDevices().AnyAsync(d => d.Id == deviceId, ct);
+
     [HttpGet]
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> List(
@@ -36,7 +48,7 @@ public sealed class DevicesController(
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
 
-        var query = db.Devices.AsQueryable();
+        var query = ScopedDevices();
         if (companyId.HasValue) query = query.Where(d => d.CompanyId == companyId.Value);
         if (siteId.HasValue) query = query.Where(d => d.SiteId == siteId.Value);
         if (status.HasValue) query = query.Where(d => d.Status == status.Value);
@@ -105,7 +117,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetDetail(Guid id, CancellationToken ct)
     {
-        var device = await db.Devices
+        var device = await ScopedDevices()
             .Include(d => d.Company)
             .Include(d => d.Site)
             .Include(d => d.Department)
@@ -140,12 +152,30 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesManage)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateDeviceRequest request, CancellationToken ct)
     {
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+        var device = await ScopedDevices().FirstOrDefaultAsync(d => d.Id == id, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
 
-        if (request.SiteId.HasValue) device.SiteId = request.SiteId;
-        if (request.DepartmentId.HasValue) device.DepartmentId = request.DepartmentId;
-        if (request.DeviceGroupId.HasValue) device.DeviceGroupId = request.DeviceGroupId;
+        if (request.SiteId.HasValue)
+        {
+            var validSite = await db.Sites.AnyAsync(s => s.Id == request.SiteId.Value && s.CompanyId == device.CompanyId, ct);
+            if (!validSite)
+                throw new DomainException("INVALID_SITE", "Unidade informada não pertence à empresa do equipamento.", StatusCodes.Status400BadRequest);
+            device.SiteId = request.SiteId;
+        }
+        if (request.DepartmentId.HasValue)
+        {
+            var validDept = await db.Departments.AnyAsync(d => d.Id == request.DepartmentId.Value && d.CompanyId == device.CompanyId, ct);
+            if (!validDept)
+                throw new DomainException("INVALID_DEPARTMENT", "Departamento informado não pertence à empresa do equipamento.", StatusCodes.Status400BadRequest);
+            device.DepartmentId = request.DepartmentId;
+        }
+        if (request.DeviceGroupId.HasValue)
+        {
+            var validGroup = await db.DeviceGroups.AnyAsync(g => g.Id == request.DeviceGroupId.Value && g.CompanyId == device.CompanyId, ct);
+            if (!validGroup)
+                throw new DomainException("INVALID_DEVICE_GROUP", "Grupo informado não pertence à empresa do equipamento.", StatusCodes.Status400BadRequest);
+            device.DeviceGroupId = request.DeviceGroupId;
+        }
         if (request.AssetTag is not null) device.AssetTag = request.AssetTag.Trim();
         if (request.AssignedUser is not null) device.AssignedUser = request.AssignedUser.Trim();
         if (request.MonitoringProfile.HasValue) device.MonitoringProfile = request.MonitoringProfile.Value;
@@ -162,6 +192,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.AgentsManage)]
     public async Task<IActionResult> RevokeAgent(Guid id, [FromBody] AlertActionRequest? request, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         await agentAuthService.RevokeDeviceCredentialsAsync(id, request?.Note ?? "Revogação administrativa", ct);
         return Ok(new { message = "Credenciais do agente revogadas com sucesso." });
     }
@@ -170,6 +201,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.SensorsRead)]
     public async Task<IActionResult> GetSensors(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var sensors = await db.Sensors
             .Where(s => s.DeviceId == id)
             .OrderBy(s => s.Category)
@@ -186,6 +218,7 @@ public sealed class DevicesController(
         [FromQuery] string period = "24h",
         CancellationToken ct = default)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var now = DateTimeOffset.UtcNow;
         var (fromUtc, source) = period.ToLowerInvariant() switch
         {
@@ -235,6 +268,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetEvents(Guid id, [FromQuery] int take = 100, CancellationToken ct = default)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var events = await db.DeviceEvents
             .Where(e => e.DeviceId == id)
             .OrderByDescending(e => e.OccurredAtUtc)
@@ -247,6 +281,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetSecurity(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var history = await db.SecurityPostureRecords
             .Where(s => s.DeviceId == id)
             .OrderByDescending(s => s.CollectedAtUtc)
@@ -259,6 +294,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetServerRoles(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var roles = await db.ServerRoleRecords.Where(r => r.DeviceId == id).OrderBy(r => r.RoleName).ToListAsync(ct);
         return Ok(roles);
     }
@@ -267,6 +303,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetBackups(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var backups = await db.BackupJobRecords.Where(b => b.DeviceId == id).OrderByDescending(b => b.LastRunUtc).ToListAsync(ct);
         return Ok(backups);
     }
@@ -275,6 +312,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetDiagnostics(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var findings = await db.DiagnosticFindings
             .Where(f => f.DeviceId == id && f.IsActive)
             .OrderByDescending(f => f.Severity)
@@ -287,7 +325,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesManage)]
     public async Task<IActionResult> RunDiagnostics(Guid id, CancellationToken ct)
     {
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+        var device = await ScopedDevices().FirstOrDefaultAsync(d => d.Id == id, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
         var (health, findings) = await diagnosticService.EvaluateDeviceAsync(device, ct);
         return Ok(new { Health = health, Findings = findings });
@@ -297,6 +335,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetHealth(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var history = await db.HealthScoreRecords
             .Where(h => h.DeviceId == id)
             .OrderByDescending(h => h.CalculatedAtUtc)
@@ -309,6 +348,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.MaintenanceRead)]
     public async Task<IActionResult> GetMaintenance(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var records = await db.MaintenanceRecords.Where(m => m.DeviceId == id).OrderByDescending(m => m.PerformedAtUtc).ToListAsync(ct);
         var schedules = await db.MaintenanceSchedules.Where(s => s.DeviceId == id).OrderBy(s => s.NextDueAtUtc).ToListAsync(ct);
         return Ok(new { Records = records, Schedules = schedules });
@@ -318,7 +358,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.MaintenanceManage)]
     public async Task<IActionResult> AddMaintenance(Guid id, [FromBody] CreateMaintenanceRequest request, CancellationToken ct)
     {
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+        var device = await ScopedDevices().FirstOrDefaultAsync(d => d.Id == id, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
 
         var rec = new MaintenanceRecord
@@ -345,6 +385,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.InventoryRead)]
     public async Task<IActionResult> GetWarranties(Guid id, CancellationToken ct)
     {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var warranties = await db.WarrantyRecords.Where(w => w.DeviceId == id).OrderByDescending(w => w.EndDateUtc).ToListAsync(ct);
         return Ok(warranties);
     }
@@ -353,7 +394,7 @@ public sealed class DevicesController(
     [RequirePermission(Security.Permissions.InventoryManualManage)]
     public async Task<IActionResult> AddWarranty(Guid id, [FromBody] CreateWarrantyRequest request, CancellationToken ct)
     {
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+        var device = await ScopedDevices().FirstOrDefaultAsync(d => d.Id == id, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
 
         var rec = new WarrantyRecord

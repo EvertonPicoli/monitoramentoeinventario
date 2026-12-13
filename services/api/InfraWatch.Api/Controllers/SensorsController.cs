@@ -10,14 +10,23 @@ namespace InfraWatch.Api.Controllers;
 [ApiController]
 [Route("api/v1/sensors")]
 [Authorize]
-public sealed class SensorsController(InfraWatchDbContext db) : ControllerBase
+public sealed class SensorsController(InfraWatchDbContext db, ITenantContext tenantContext) : ControllerBase
 {
     [HttpGet("tree")]
     [RequirePermission(Security.Permissions.SensorsRead)]
-    public async Task<IActionResult> GetTree([FromQuery] Guid? deviceId, CancellationToken ct)
+    public async Task<IActionResult> GetTree(
+        [FromQuery] Guid? deviceId,
+        [FromQuery] Guid? companyId,
+        CancellationToken ct = default)
     {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
         var query = db.Sensors.AsQueryable();
-        if (deviceId.HasValue) query = query.Where(s => s.DeviceId == deviceId.Value);
+        if (scopedCompanyId.HasValue)
+            query = query.Where(s => s.Device != null && s.Device.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue)
+            query = query.Where(s => s.Device != null && s.Device.CompanyId == companyId.Value);
+        if (deviceId.HasValue)
+            query = query.Where(s => s.DeviceId == deviceId.Value);
 
         var sensors = await query
             .OrderBy(s => s.Category)
@@ -63,6 +72,12 @@ public sealed class SensorsController(InfraWatchDbContext db) : ControllerBase
         [FromQuery] int maxPoints = 500,
         CancellationToken ct = default)
     {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var sensorExists = await db.Sensors.AnyAsync(
+            s => s.Id == id && (!scopedCompanyId.HasValue || (s.Device != null && s.Device.CompanyId == scopedCompanyId.Value)),
+            ct);
+        if (!sensorExists) return NotFound();
+
         var now = DateTimeOffset.UtcNow;
         var fromUtc = period.ToLowerInvariant() switch
         {
@@ -101,7 +116,11 @@ public sealed class SensorsController(InfraWatchDbContext db) : ControllerBase
         [FromBody] UpdateSensorThresholdsRequest request,
         CancellationToken ct)
     {
-        var sensor = await db.Sensors.FirstOrDefaultAsync(s => s.Id == id, ct);
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var sensor = await db.Sensors
+            .FirstOrDefaultAsync(
+                s => s.Id == id && (!scopedCompanyId.HasValue || (s.Device != null && s.Device.CompanyId == scopedCompanyId.Value)),
+                ct);
         if (sensor is null) return NotFound();
 
         if (request.WarningThreshold.HasValue) sensor.WarningThreshold = request.WarningThreshold;

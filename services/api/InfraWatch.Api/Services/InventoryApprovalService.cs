@@ -2,9 +2,11 @@ using System.Text.Json;
 using InfraWatch.Api.Data;
 using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Dtos;
+using InfraWatch.Api.Hubs;
 using InfraWatch.Api.Security;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace InfraWatch.Api.Services;
@@ -12,7 +14,8 @@ namespace InfraWatch.Api.Services;
 public sealed class InventoryApprovalService(
     InfraWatchDbContext db,
     ITenantContext tenantContext,
-    AuditService auditService)
+    AuditService auditService,
+    IHubContext<TelemetryHub> hubContext)
 {
     public async Task<OfficialInventory> ApproveInitialInventoryAsync(
         Guid deviceId,
@@ -21,6 +24,9 @@ public sealed class InventoryApprovalService(
     {
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
+
+        if (!tenantContext.IsCompanyAllowed(device.CompanyId))
+            throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
 
         var latestSnapshot = await db.HardwareSnapshots
             .Include(s => s.Items)
@@ -73,6 +79,9 @@ public sealed class InventoryApprovalService(
 
         await auditService.RecordAsync("OFFICIAL_INVENTORY_APPROVED", nameof(OfficialInventory), official.Id.ToString(),
             new { device.Id, device.Hostname, ComponentCount = components.Count }, device.TenantId, ct);
+
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(device.TenantId))
+            .SendAsync("InventoryUpdated", new { DeviceId = device.Id, device.Hostname, Version = official.CurrentVersion, UpdatedAtUtc = now }, ct);
 
         return official;
     }
@@ -146,6 +155,9 @@ public sealed class InventoryApprovalService(
             new { change.DeviceId, request.Reason, request.ResponsiblePerson, NewOfficialVersion = official?.CurrentVersion },
             change.TenantId, ct);
 
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(change.TenantId))
+            .SendAsync("InventoryUpdated", new { change.DeviceId, Version = official?.CurrentVersion, ChangeId = change.Id, UpdatedAtUtc = now }, ct);
+
         return change;
     }
 
@@ -193,8 +205,14 @@ public sealed class InventoryApprovalService(
         InvestigateChangeRequest request,
         CancellationToken ct = default)
     {
-        var change = await db.InventoryChanges.Include(c => c.Items).FirstOrDefaultAsync(c => c.Id == changeId, ct)
+        var change = await db.InventoryChanges
+            .Include(c => c.Device)
+            .Include(c => c.Items)
+            .FirstOrDefaultAsync(c => c.Id == changeId, ct)
             ?? throw new DomainException("CHANGE_NOT_FOUND", "Alteração de inventário não encontrada.", StatusCodes.Status404NotFound);
+
+        if (change.Device is not null && !tenantContext.IsCompanyAllowed(change.Device.CompanyId))
+            throw new DomainException("CHANGE_NOT_FOUND", "Alteração de inventário não encontrada.", StatusCodes.Status404NotFound);
 
         if (change.Status is HardwareChangeStatus.Approved or HardwareChangeStatus.Cancelled)
             throw new DomainException("INVALID_STATUS", "Não é possível investigar uma alteração já encerrada.", StatusCodes.Status409Conflict);
@@ -217,9 +235,13 @@ public sealed class InventoryApprovalService(
     private async Task<InventoryChange> LoadChangeWithValidationAsync(Guid changeId, int expectedVersion, CancellationToken ct)
     {
         var change = await db.InventoryChanges
+            .Include(c => c.Device)
             .Include(c => c.Items)
             .FirstOrDefaultAsync(c => c.Id == changeId, ct)
             ?? throw new DomainException("CHANGE_NOT_FOUND", "Alteração de inventário não encontrada.", StatusCodes.Status404NotFound);
+
+        if (change.Device is not null && !tenantContext.IsCompanyAllowed(change.Device.CompanyId))
+            throw new DomainException("CHANGE_NOT_FOUND", "Alteração de inventário não encontrada.", StatusCodes.Status404NotFound);
 
         if (change.Version != expectedVersion)
         {

@@ -13,6 +13,9 @@ namespace InfraWatch.Agent.Transport.Update;
 /// </summary>
 public sealed class AgentUpdaterService
 {
+    public const long MaxUpdateSizeBytes = 200L * 1024 * 1024; // 200 MB
+    private const int DownloadBufferSize = 81_920;
+
     private readonly HttpClient _httpClient;
     private readonly AgentOptions _options;
     private readonly ILogger<AgentUpdaterService> _logger;
@@ -65,7 +68,16 @@ public sealed class AgentUpdaterService
             return Fail("Hash SHA-256 contém caracteres hexadecimais inválidos.");
         }
 
-        // 3. Baixa para pasta de staging isolada
+        if (manifest.FileSizeBytes > MaxUpdateSizeBytes)
+        {
+            return Fail($"Tamanho declarado do pacote ({manifest.FileSizeBytes} bytes) excede o limite máximo permitido ({MaxUpdateSizeBytes} bytes).");
+        }
+
+        var maxAllowedBytes = manifest.FileSizeBytes > 0
+            ? Math.Min(manifest.FileSizeBytes, MaxUpdateSizeBytes)
+            : MaxUpdateSizeBytes;
+
+        // 3. Baixa para pasta de staging isolada com limite rígido de tamanho e sem redirecionamento
         var stagingDir = Path.Combine(_options.DataDirectory, "updates");
         Directory.CreateDirectory(stagingDir);
         var safeVersion = string.Concat(manifest.Version.Where(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_'));
@@ -74,12 +86,38 @@ public sealed class AgentUpdaterService
         try
         {
             using var response = await _httpClient.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+            var statusCode = (int)response.StatusCode;
+            if (statusCode is >= 300 and < 400)
+            {
+                return Fail($"Redirecionamento HTTP ({statusCode}) não é permitido para downloads de atualização.");
+            }
+
             response.EnsureSuccessStatusCode();
 
+            if (response.Content.Headers.ContentLength is long contentLength && contentLength > maxAllowedBytes)
+            {
+                return Fail($"Content-Length ({contentLength} bytes) excede o limite máximo permitido ({maxAllowedBytes} bytes).");
+            }
+
+            long totalBytesRead = 0;
             await using (var remoteStream = await response.Content.ReadAsStreamAsync(cancellationToken))
             await using (var localFile = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                await remoteStream.CopyToAsync(localFile, cancellationToken);
+                var buffer = new byte[DownloadBufferSize];
+                int bytesRead;
+                while ((bytesRead = await remoteStream.ReadAsync(buffer, cancellationToken)) > 0)
+                {
+                    totalBytesRead += bytesRead;
+                    if (totalBytesRead > maxAllowedBytes)
+                    {
+                        await localFile.DisposeAsync();
+                        SafeDelete(targetPath);
+                        return Fail($"Download abortado: fluxo excedeu o limite máximo permitido de {maxAllowedBytes} bytes.");
+                    }
+
+                    await localFile.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                }
             }
 
             var fileInfo = new FileInfo(targetPath);

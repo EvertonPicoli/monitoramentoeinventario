@@ -91,17 +91,19 @@ public sealed class AgentIngressController(
         var config = await agentAuthService.BuildConfigurationAsync(device, ct);
         var configChanged = !string.Equals(request.ConfigVersion, config.ConfigVersion, StringComparison.Ordinal);
 
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId))
-            .SendAsync("DeviceHeartbeat", new
-            {
-                device.Id,
-                device.Hostname,
-                device.Status,
-                device.LastCpuUsagePercent,
-                device.LastMemoryUsagePercent,
-                device.LastHighestDiskUsagePercent,
-                device.LastSeenAtUtc
-            }, ct);
+        var heartbeatPayload = new
+        {
+            device.Id,
+            device.Hostname,
+            device.Status,
+            device.LastCpuUsagePercent,
+            device.LastMemoryUsagePercent,
+            device.LastHighestDiskUsagePercent,
+            device.LastSeenAtUtc
+        };
+        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("DeviceHeartbeat", heartbeatPayload, ct);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("DeviceStatusChanged", heartbeatPayload, ct);
 
         return Ok(new AgentHeartbeatResponse
         {
@@ -121,6 +123,9 @@ public sealed class AgentIngressController(
     [AgentAuth]
     public async Task<IActionResult> IngestTelemetry([FromBody] TelemetryBatchRequest request, CancellationToken ct)
     {
+        if (request.BatchId == Guid.Empty)
+            throw new DomainException("INVALID_BATCH_ID", "BatchId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
+
         var agent = CurrentAgent;
         if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "telemetry", ct))
             return Ok(new { accepted = true, deduplicated = true });
@@ -215,13 +220,16 @@ public sealed class AgentIngressController(
 
         await alertEngine.EvaluateSensorReadingsAsync(device, alertBatch, ct);
 
-        await hubContext.Clients.Group(TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id))
-            .SendAsync("TelemetryBatchReceived", new
-            {
-                DeviceId = device.Id,
-                ReadingsCount = request.Readings.Count,
-                ReceivedAtUtc = DateTimeOffset.UtcNow
-            }, ct);
+        var telemetryPayload = new
+        {
+            DeviceId = device.Id,
+            ReadingsCount = request.Readings.Count,
+            ReceivedAtUtc = DateTimeOffset.UtcNow
+        };
+        var deviceGroup = TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id);
+        await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryBatchReceived", telemetryPayload, ct);
+        await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryReceived", telemetryPayload, ct);
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId)).SendAsync("TelemetryReceived", telemetryPayload, ct);
 
         return Ok(new { accepted = true, readingsIngested = request.Readings.Count });
     }
@@ -230,6 +238,9 @@ public sealed class AgentIngressController(
     [AgentAuth]
     public async Task<IActionResult> IngestInventory([FromBody] InventorySnapshotRequest request, CancellationToken ct)
     {
+        if (request.SnapshotId == Guid.Empty)
+            throw new DomainException("INVALID_BATCH_ID", "SnapshotId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
+
         var agent = CurrentAgent;
         if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.SnapshotId, "inventory", ct))
             return Ok(new { accepted = true, deduplicated = true });
@@ -407,6 +418,30 @@ public sealed class AgentIngressController(
         var detectedChange = await changeDetectionService.DetectChangesAsync(device, hwSnapshot, request.HardwareComponents, ct);
         await alertEngine.EvaluateSecurityAndBackupAsync(device, postureRecord, backupRecords, ct);
 
+        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("InventoryUpdated", new
+        {
+            DeviceId = device.Id,
+            device.Hostname,
+            HardwareSnapshotId = hwSnapshot.Id,
+            ComponentCount = hwSnapshot.ComponentCount,
+            CollectedAtUtc = hwSnapshot.CollectedAtUtc
+        }, ct);
+
+        if (detectedChange is not null)
+        {
+            await hubContext.Clients.Group(tenantGroup).SendAsync("HardwareChangeDetected", new
+            {
+                ChangeId = detectedChange.Id,
+                DeviceId = device.Id,
+                device.Hostname,
+                detectedChange.Summary,
+                detectedChange.Status,
+                detectedChange.ConfidenceScore,
+                detectedChange.DetectedAtUtc
+            }, ct);
+        }
+
         return Ok(new
         {
             accepted = true,
@@ -420,6 +455,9 @@ public sealed class AgentIngressController(
     [AgentAuth]
     public async Task<IActionResult> IngestEvents([FromBody] EventsBatchRequest request, CancellationToken ct)
     {
+        if (request.BatchId == Guid.Empty)
+            throw new DomainException("INVALID_BATCH_ID", "BatchId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
+
         var agent = CurrentAgent;
         if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "events", ct))
             return Ok(new { accepted = true, deduplicated = true });

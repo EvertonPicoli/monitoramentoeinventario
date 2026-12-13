@@ -105,7 +105,7 @@ export function AppLayout() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
-  const realtime = useTelemetryHub(true);
+  const realtime = useTelemetryHub(true, user?.tenantId);
 
   const companiesQuery = useQuery({
     queryKey: ['companies', 'selector'],
@@ -350,7 +350,9 @@ export function AppLayout() {
                     {user?.fullName || 'Usuário'}
                   </p>
                   <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                    {user?.role || 'Administrador'}
+                    {user?.isSuperAdmin
+                      ? 'Superadministrador'
+                      : user?.roles?.[0] || user?.role || 'Usuário'}
                   </p>
                 </div>
               </button>

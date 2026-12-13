@@ -9,7 +9,7 @@ namespace InfraWatch.Api.Services;
 
 public sealed record ExportedReport(string FileName, string ContentType, byte[] Content);
 
-public sealed class ReportExportService(InfraWatchDbContext db)
+public sealed class ReportExportService(InfraWatchDbContext db, ITenantContext tenantContext)
 {
     public async Task<ExportedReport> GenerateReportAsync(
         string reportType,
@@ -17,7 +17,21 @@ public sealed class ReportExportService(InfraWatchDbContext db)
         Guid? companyId = null,
         CancellationToken ct = default)
     {
-        var normalizedType = reportType.Trim().ToLowerInvariant();
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        if (scopedCompanyId.HasValue)
+        {
+            if (companyId.HasValue && companyId.Value != scopedCompanyId.Value)
+                throw new DomainException("FORBIDDEN", "Acesso negado à empresa informada.", StatusCodes.Status403Forbidden);
+            companyId = scopedCompanyId.Value;
+        }
+
+        var rawType = reportType.Trim().ToLowerInvariant();
+        var normalizedType = rawType switch
+        {
+            "devices" => "health",
+            "hardware-changes" => "changes",
+            _ => rawType
+        };
         var normalizedFormat = string.IsNullOrWhiteSpace(format) ? "csv" : format.Trim().ToLowerInvariant();
 
         var (title, headers, rows) = normalizedType switch
@@ -29,17 +43,18 @@ public sealed class ReportExportService(InfraWatchDbContext db)
             "disks" => await BuildDisksTableAsync(companyId, ct),
             "warranties" => await BuildWarrantiesTableAsync(companyId, ct),
             "security" => await BuildSecurityTableAsync(companyId, ct),
+            "software" => await BuildSoftwareTableAsync(companyId, ct),
             _ => throw new DomainException("INVALID_REPORT_TYPE",
-                "Tipo de relatório inválido. Tipos suportados: inventory, changes, health, alerts, disks, warranties, security.")
+                "Tipo de relatório inválido. Tipos suportados: inventory, changes, health, alerts, disks, warranties, security, software.")
         };
 
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmm");
         return normalizedFormat switch
         {
             "csv" => new ExportedReport($"infrawatch-{normalizedType}-{stamp}.csv", "text/csv; charset=utf-8", BuildCsv(headers, rows)),
-            "excel" or "xls" => new ExportedReport($"infrawatch-{normalizedType}-{stamp}.xls", "application/vnd.ms-excel; charset=utf-8", BuildSpreadsheetMl(title, headers, rows)),
+            "excel" or "xls" or "xlsx" => new ExportedReport($"infrawatch-{normalizedType}-{stamp}.xls", "application/vnd.ms-excel; charset=utf-8", BuildSpreadsheetMl(title, headers, rows)),
             "html" or "pdf" => new ExportedReport($"infrawatch-{normalizedType}-{stamp}.html", "text/html; charset=utf-8", BuildPrintableHtml(title, headers, rows)),
-            _ => throw new DomainException("INVALID_REPORT_FORMAT", "Formato inválido. Formatos suportados: csv, excel, html.")
+            _ => throw new DomainException("INVALID_REPORT_FORMAT", "Formato inválido. Formatos suportados: csv, excel, xlsx, html.")
         };
     }
 
@@ -182,6 +197,41 @@ public sealed class ReportExportService(InfraWatchDbContext db)
         return ("Relatório de Postura de Segurança", headers, rows);
     }
 
+    private async Task<(string Title, string[] Headers, List<string[]> Rows)> BuildSoftwareTableAsync(Guid? companyId, CancellationToken ct)
+    {
+        var snapshotQuery = db.SoftwareSnapshots.Include(s => s.Device).AsQueryable();
+        if (companyId.HasValue) snapshotQuery = snapshotQuery.Where(s => s.Device != null && s.Device.CompanyId == companyId.Value);
+
+        var snapshots = await snapshotQuery
+            .OrderByDescending(s => s.CollectedAtUtc)
+            .ToListAsync(ct);
+
+        var latestSnapshots = snapshots.GroupBy(s => s.DeviceId).Select(g => g.First()).ToList();
+        var latestIds = latestSnapshots.Select(s => s.Id).ToHashSet();
+        var deviceNames = latestSnapshots.ToDictionary(s => s.DeviceId, s => s.Device?.Hostname ?? s.DeviceId.ToString());
+
+        var items = latestIds.Count == 0
+            ? new List<InfraWatch.Api.Domain.Entities.SoftwareInventoryItem>()
+            : await db.SoftwareInventoryItems
+                .Where(i => latestIds.Contains(i.SoftwareSnapshotId) && !i.IsSystemComponent)
+                .OrderBy(i => i.Name)
+                .Take(2000)
+                .ToListAsync(ct);
+
+        var headers = new[] { "Equipamento", "Software", "Versão", "Fabricante", "Arquitetura", "Instalado Em (UTC)" };
+        var rows = items.Select(i => new[]
+        {
+            deviceNames.TryGetValue(i.DeviceId, out var host) ? host : i.DeviceId.ToString(),
+            i.Name,
+            i.Version ?? "-",
+            i.Publisher ?? "-",
+            i.Architecture ?? "-",
+            i.InstalledAtUtc?.ToString("yyyy-MM-dd") ?? "-"
+        }).ToList();
+
+        return ("Relatório de Softwares Instalados", headers, rows);
+    }
+
     private static string FormatBool(bool? val) => val.HasValue ? (val.Value ? "Ativo" : "Inativo") : "N/D";
 
     private static byte[] BuildCsv(string[] headers, List<string[]> rows)
@@ -196,6 +246,10 @@ public sealed class ReportExportService(InfraWatchDbContext db)
     private static string EscapeCsv(string? value)
     {
         var v = value ?? string.Empty;
+        if (v.Length > 0 && v[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        {
+            v = "'" + v;
+        }
         if (v.Contains(';') || v.Contains('"') || v.Contains('\n') || v.Contains('\r'))
             return $"\"{v.Replace("\"", "\"\"")}\"";
         return v;

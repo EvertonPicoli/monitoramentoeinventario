@@ -5,7 +5,9 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 ARG WORKER_PROJECT=services/worker/InfraWatch.Worker/InfraWatch.Worker.csproj
 WORKDIR /src
 
-COPY src/backend/ ./src/backend/
+COPY shared/ ./shared/
+COPY services/api/ ./services/api/
+COPY services/worker/ ./services/worker/
 
 RUN dotnet restore "${WORKER_PROJECT}" --locked-mode 2>/dev/null || dotnet restore "${WORKER_PROJECT}"
 RUN dotnet publish "${WORKER_PROJECT}" \

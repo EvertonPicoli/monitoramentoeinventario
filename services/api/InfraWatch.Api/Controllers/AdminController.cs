@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using InfraWatch.Api.Configuration;
 using InfraWatch.Api.Data;
 using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Dtos;
@@ -6,6 +8,7 @@ using InfraWatch.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace InfraWatch.Api.Controllers;
 
@@ -15,14 +18,29 @@ namespace InfraWatch.Api.Controllers;
 public sealed class AdminController(
     InfraWatchDbContext db,
     ITenantContext tenantContext,
-    AuditService auditService) : ControllerBase
+    AuditService auditService,
+    IOptions<WebhookOptions> webhookOptions) : ControllerBase
 {
+    private static readonly Dictionary<string, string> AllowedChannelTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Internal"] = "Internal",
+        ["Email"] = "Email",
+        ["Webhook"] = "Webhook"
+    };
+
     [HttpGet("users")]
     [RequirePermission(Security.Permissions.UsersManage)]
     public async Task<IActionResult> ListUsers(CancellationToken ct)
     {
-        var users = await db.Users
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.Users
             .Include(u => u.UserRoles).ThenInclude(ur => ur.Role)
+            .AsQueryable();
+
+        if (scopedCompanyId.HasValue)
+            query = query.Where(u => u.CompanyId == scopedCompanyId.Value);
+
+        var users = await query
             .OrderBy(u => u.FullName)
             .Select(u => new
             {
@@ -63,10 +81,25 @@ public sealed class AdminController(
         if (role.Code == RoleCodes.SuperAdmin && !tenantContext.IsSuperAdmin)
             throw new DomainException("FORBIDDEN_ROLE", "Apenas Superadministradores podem criar outro Superadministrador.", StatusCodes.Status403Forbidden);
 
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        Guid? effectiveCompanyId = request.CompanyId ?? tenantContext.CompanyId;
+        if (scopedCompanyId.HasValue)
+        {
+            if (request.CompanyId.HasValue && request.CompanyId.Value != scopedCompanyId.Value)
+                return Forbid();
+            effectiveCompanyId = scopedCompanyId.Value;
+        }
+        else if (effectiveCompanyId.HasValue)
+        {
+            var companyExists = await db.Companies.AnyAsync(c => c.Id == effectiveCompanyId.Value, ct);
+            if (!companyExists)
+                throw new DomainException("COMPANY_NOT_FOUND", "Empresa informada não encontrada.", StatusCodes.Status404NotFound);
+        }
+
         var user = new User
         {
             TenantId = tenantContext.TenantId.Value,
-            CompanyId = request.CompanyId ?? tenantContext.CompanyId,
+            CompanyId = effectiveCompanyId,
             FullName = request.FullName.Trim(),
             Email = normalizedEmail,
             NormalizedEmail = normalizedEmail,
@@ -127,10 +160,22 @@ public sealed class AdminController(
     [RequirePermission(Security.Permissions.AgentsManage)]
     public async Task<IActionResult> CreateAgentVersion([FromBody] CreateAgentVersionRequest request, CancellationToken ct)
     {
+        if (!tenantContext.IsSuperAdmin)
+            return Forbid();
+
+        var downloadUrl = request.DownloadUrl.Trim();
+        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var parsedUrl) ||
+            !string.Equals(parsedUrl.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainException("INVALID_DOWNLOAD_URL",
+                "A URL de download da versão do agente deve ser uma URL absoluta com esquema HTTPS.",
+                StatusCodes.Status400BadRequest);
+        }
+
         var version = new AgentVersion
         {
             Version = request.Version.Trim(),
-            DownloadUrl = request.DownloadUrl.Trim(),
+            DownloadUrl = downloadUrl,
             Sha256Checksum = request.Sha256Checksum.Trim().ToLowerInvariant(),
             FileSizeBytes = request.FileSizeBytes,
             IsMandatory = request.IsMandatory,
@@ -233,12 +278,60 @@ public sealed class AdminController(
         if (!tenantContext.TenantId.HasValue)
             throw new DomainException("TENANT_REQUIRED", "Contexto de tenant obrigatório.");
 
+        var rawType = request.ChannelType.Trim();
+        if (!AllowedChannelTypes.TryGetValue(rawType, out var canonicalType))
+        {
+            throw new DomainException("INVALID_CHANNEL_TYPE",
+                "Tipo de canal inválido. Valores permitidos: Internal, Email, Webhook.",
+                StatusCodes.Status400BadRequest);
+        }
+
+        var target = request.Target?.Trim();
+        if (canonicalType == "Webhook")
+        {
+            if (string.IsNullOrWhiteSpace(target) ||
+                !Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            {
+                throw new DomainException("INVALID_WEBHOOK_URL",
+                    "Informe uma URL HTTP/HTTPS válida para o canal Webhook.",
+                    StatusCodes.Status400BadRequest);
+            }
+
+            if (!webhookOptions.Value.AllowPrivateNetworks)
+            {
+                try
+                {
+                    await NotificationService.ValidateHostNotPrivateAsync(uri.Host, ct);
+                }
+                catch (NotificationService.SsrfBlockedException ex)
+                {
+                    throw new DomainException("WEBHOOK_URL_BLOCKED", ex.Message, StatusCodes.Status400BadRequest);
+                }
+                catch (Exception)
+                {
+                    throw new DomainException("INVALID_WEBHOOK_HOST",
+                        "Não foi possível resolver ou validar o host informado para o Webhook.",
+                        StatusCodes.Status400BadRequest);
+                }
+            }
+        }
+        else if (canonicalType == "Email")
+        {
+            if (string.IsNullOrWhiteSpace(target) || !new EmailAddressAttribute().IsValid(target))
+            {
+                throw new DomainException("INVALID_EMAIL_TARGET",
+                    "Informe um endereço de e-mail válido para o canal Email.",
+                    StatusCodes.Status400BadRequest);
+            }
+        }
+
         var channel = new NotificationChannel
         {
             TenantId = tenantContext.TenantId.Value,
             Name = request.Name.Trim(),
-            ChannelType = request.ChannelType.Trim(),
-            Target = request.Target?.Trim(),
+            ChannelType = canonicalType,
+            Target = target,
             MinimumSeverity = request.MinimumSeverity,
             IsEnabled = true
         };

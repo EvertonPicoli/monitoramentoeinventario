@@ -43,6 +43,7 @@ public sealed record UserProfileDto
     public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
 }
 
+public sealed record MfaSetupRequest(string? CurrentPassword = null, string? CurrentMfaCode = null);
 public sealed record MfaSetupResponse(string SecretBase32, string OtpAuthUri);
 public sealed record MfaVerifyRequest([Required] string Code);
 public sealed record LogoutRequest(string? RefreshToken);
@@ -59,6 +60,17 @@ public sealed record CreateCompanyRequest
 
 public sealed record CreateSiteRequest
 {
+    [Required, MaxLength(160)] public string Name { get; init; } = string.Empty;
+    [MaxLength(64)] public string? Code { get; init; }
+    [MaxLength(256)] public string? Address { get; init; }
+    [MaxLength(80)] public string? City { get; init; }
+    [MaxLength(40)] public string? State { get; init; }
+    [MaxLength(64)] public string TimeZone { get; init; } = "America/Sao_Paulo";
+}
+
+public sealed record CreateGlobalSiteRequest
+{
+    public Guid? CompanyId { get; init; }
     [Required, MaxLength(160)] public string Name { get; init; } = string.Empty;
     [MaxLength(64)] public string? Code { get; init; }
     [MaxLength(256)] public string? Address { get; init; }
@@ -176,6 +188,18 @@ public sealed record SilenceAlertRequest([Range(5, 43200)] int DurationMinutes =
 // --- Maintenance & Warranty ---
 public sealed record CreateMaintenanceRequest
 {
+    [Required, MaxLength(80)] public string MaintenanceType { get; init; } = "Preventiva";
+    [Required, MaxLength(200)] public string Title { get; init; } = string.Empty;
+    [MaxLength(2000)] public string? Description { get; init; }
+    [MaxLength(160)] public string? PerformedBy { get; init; }
+    public DateTimeOffset? PerformedAtUtc { get; init; }
+    public decimal? Cost { get; init; }
+    [MaxLength(80)] public string? TicketReference { get; init; }
+}
+
+public sealed record CreateGlobalMaintenanceRequest
+{
+    [Required] public Guid DeviceId { get; init; }
     [Required, MaxLength(80)] public string MaintenanceType { get; init; } = "Preventiva";
     [Required, MaxLength(200)] public string Title { get; init; } = string.Empty;
     [MaxLength(2000)] public string? Description { get; init; }

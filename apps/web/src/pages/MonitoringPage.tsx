@@ -31,7 +31,7 @@ export function MonitoringPage() {
 
   const topResourcesOption = useMemo<echarts.EChartsOption>(() => {
     const top = [...devices]
-      .sort((a, b) => (b.cpuUsagePercent ?? 0) - (a.cpuUsagePercent ?? 0))
+      .sort((a, b) => (b.lastCpuUsagePercent ?? b.cpuUsagePercent ?? 0) - (a.lastCpuUsagePercent ?? a.cpuUsagePercent ?? 0))
       .slice(0, 10);
     return {
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
@@ -40,9 +40,9 @@ export function MonitoringPage() {
       xAxis: { type: 'category', data: top.map((d) => d.hostname), axisLabel: { rotate: 20 } },
       yAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%' } },
       series: [
-        { name: 'CPU %', type: 'bar', data: top.map((d) => d.cpuUsagePercent ?? 0), itemStyle: { color: '#2563eb' } },
-        { name: 'Memória %', type: 'bar', data: top.map((d) => d.memoryUsagePercent ?? 0), itemStyle: { color: '#10b981' } },
-        { name: 'Disco %', type: 'bar', data: top.map((d) => d.diskUsagePercent ?? 0), itemStyle: { color: '#f97316' } },
+        { name: 'CPU %', type: 'bar', data: top.map((d) => d.lastCpuUsagePercent ?? d.cpuUsagePercent ?? 0), itemStyle: { color: '#2563eb' } },
+        { name: 'Memória %', type: 'bar', data: top.map((d) => d.lastMemoryUsagePercent ?? d.memoryUsagePercent ?? 0), itemStyle: { color: '#10b981' } },
+        { name: 'Disco %', type: 'bar', data: top.map((d) => d.lastHighestDiskUsagePercent ?? d.diskUsagePercent ?? 0), itemStyle: { color: '#f97316' } },
       ],
     };
   }, [devices]);
@@ -53,7 +53,7 @@ export function MonitoringPage() {
   }
 
   const hotDevices = devices.filter((d) => (d.maxTemperatureC ?? 0) >= 75);
-  const criticalDisk = devices.filter((d) => (d.diskUsagePercent ?? 0) >= 85);
+  const criticalDisk = devices.filter((d) => (d.lastHighestDiskUsagePercent ?? d.diskUsagePercent ?? 0) >= 85);
 
   return (
     <div className="space-y-6">
@@ -123,7 +123,9 @@ export function MonitoringPage() {
                       className="flex w-full items-center justify-between py-2.5 text-left text-sm hover:text-brand-600"
                     >
                       <span className="font-mono font-medium">{d.hostname}</span>
-                      <span className="font-mono font-bold text-red-600">{formatPercent(d.diskUsagePercent)}</span>
+                      <span className="font-mono font-bold text-red-600">
+                        {formatPercent(d.lastHighestDiskUsagePercent ?? d.diskUsagePercent)}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -159,14 +161,14 @@ export function MonitoringPage() {
                       </span>
                     </td>
                     <td className="px-4 py-2.5"><DeviceStatusBadge status={d.status} /></td>
-                    <td className={`px-4 py-2.5 font-mono text-xs font-bold ${healthScoreColor(d.healthScore)}`}>
-                      {d.healthScore}/100
+                    <td className={`px-4 py-2.5 font-mono text-xs font-bold ${healthScoreColor(d.lastHealthScore ?? d.healthScore ?? 100)}`}>
+                      {(d.lastHealthScore ?? d.healthScore) != null ? `${d.lastHealthScore ?? d.healthScore}/100` : '—'}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.cpuUsagePercent)}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.memoryUsagePercent)}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.lastCpuUsagePercent ?? d.cpuUsagePercent)}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.lastMemoryUsagePercent ?? d.memoryUsagePercent)}</td>
                     <td className="px-4 py-2.5 font-mono text-xs">{formatTemp(d.maxTemperatureC)}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.diskUsagePercent)}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-500">{formatRelativeTime(d.lastSeenUtc)}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{formatPercent(d.lastHighestDiskUsagePercent ?? d.diskUsagePercent)}</td>
+                    <td className="px-4 py-2.5 text-xs text-slate-500">{formatRelativeTime(d.lastSeenAtUtc ?? d.lastSeenUtc)}</td>
                   </tr>
                 ))}
               </tbody>

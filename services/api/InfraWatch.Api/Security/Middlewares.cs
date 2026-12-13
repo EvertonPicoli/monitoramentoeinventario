@@ -40,6 +40,10 @@ public sealed class SecurityHeadersMiddleware(RequestDelegate next)
             headers["X-Frame-Options"] = "DENY";
             headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
             headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
+            if (context.Request.Path.StartsWithSegments("/api"))
+            {
+                headers["Cache-Control"] = "no-store";
+            }
             return Task.CompletedTask;
         });
 
