@@ -329,7 +329,8 @@ public sealed class RemoteAccessClientService : BackgroundService
     {
         var ct = session.CancellationToken;
         long sequenceNumber = 0;
-        var lastErrorLogUtc = DateTimeOffset.MinValue;
+        var lastErrorLogTicks = 0L;
+        var inFlightSends = new SemaphoreSlim(2, 2);
 
         try
         {
@@ -343,11 +344,17 @@ public sealed class RemoteAccessClientService : BackgroundService
 
             while (!ct.IsCancellationRequested)
             {
-                var currentSettings = session.Settings;
-                var targetFps = Math.Clamp(currentSettings.MaxFps, 1, 25);
+                var rawSettings = session.Settings;
+                var targetFps = Math.Clamp(rawSettings.MaxFps, 1, 30);
+                var normalizedSettings = new RemoteStreamSettingsDto(
+                    Quality: Math.Clamp(rawSettings.Quality, 30, 95),
+                    MaxFps: targetFps,
+                    ScalePercent: Math.Clamp(rawSettings.ScalePercent, 30, 100),
+                    MonitorIndex: rawSettings.MonitorIndex);
                 var frameIntervalMs = 1000.0 / targetFps;
 
-                if (_connection is not { State: HubConnectionState.Connected })
+                var connection = _connection;
+                if (connection is not { State: HubConnectionState.Connected })
                 {
                     await Task.Delay(250, ct);
                     continue;
@@ -357,40 +364,38 @@ public sealed class RemoteAccessClientService : BackgroundService
 
                 var captureResult = await _desktopBackend.CaptureFrameAsync(
                     session.SessionId,
-                    currentSettings,
+                    normalizedSettings,
                     ++sequenceNumber,
                     ct);
 
-                if (captureResult.Success && captureResult.Frame is not null)
+                if (captureResult.Success)
                 {
-                    try
+                    if (!captureResult.SkippedUnchanged && captureResult.Frame is not null)
                     {
-                        await _connection.InvokeAsync("SendFrame", captureResult.Frame, ct);
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        var now = DateTimeOffset.UtcNow;
-                        if (now - lastErrorLogUtc > TimeSpan.FromSeconds(10))
-                        {
-                            _logger.LogWarning(ex, "Erro ao enviar frame da sessão remota {SessionId}.", session.SessionId);
-                            lastErrorLogUtc = now;
-                        }
+                        // Backpressure: no máximo 2 frames em voo simultaneamente sem bloquear o pipeline
+                        await inFlightSends.WaitAsync(ct);
+                        var frameToSend = captureResult.Frame;
+                        _ = SendFrameInBackgroundAsync(
+                            connection,
+                            frameToSend,
+                            session.SessionId,
+                            inFlightSends,
+                            () => Volatile.Read(ref lastErrorLogTicks),
+                            ticks => Volatile.Write(ref lastErrorLogTicks, ticks),
+                            ct);
                     }
                 }
                 else
                 {
-                    var now = DateTimeOffset.UtcNow;
-                    if (now - lastErrorLogUtc > TimeSpan.FromSeconds(10))
+                    var nowTicks = Stopwatch.GetTimestamp();
+                    var prevTicks = Volatile.Read(ref lastErrorLogTicks);
+                    if (prevTicks == 0 || (nowTicks - prevTicks) / (double)Stopwatch.Frequency > 10.0)
                     {
+                        Volatile.Write(ref lastErrorLogTicks, nowTicks);
                         _logger.LogWarning(
                             "Captura indisponível na sessão {SessionId}: {Error}",
                             session.SessionId,
                             captureResult.ErrorMessage ?? "Erro desconhecido");
-                        lastErrorLogUtc = now;
                     }
 
                     await Task.Delay(500, ct);
@@ -399,9 +404,10 @@ public sealed class RemoteAccessClientService : BackgroundService
 
                 stopwatch.Stop();
                 var remainingMs = frameIntervalMs - stopwatch.Elapsed.TotalMilliseconds;
-                if (remainingMs > 1)
+                if (remainingMs >= 1.0)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), ct);
+                    var delayMs = Math.Max(1, (int)Math.Floor(remainingMs));
+                    await Task.Delay(delayMs, ct);
                 }
             }
         }
@@ -415,7 +421,73 @@ public sealed class RemoteAccessClientService : BackgroundService
         }
         finally
         {
+            // Aguarda envios em voo concluírem antes de descartar o semáforo
+            var drainDeadline = Stopwatch.GetTimestamp() + (long)(1.5 * Stopwatch.Frequency);
+            var acquired = 0;
+            try
+            {
+                while (acquired < 2 && Stopwatch.GetTimestamp() < drainDeadline)
+                {
+                    if (await inFlightSends.WaitAsync(100))
+                    {
+                        acquired++;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignora durante shutdown
+            }
+
+            if (acquired == 2)
+            {
+                inFlightSends.Dispose();
+            }
+
             _logger.LogInformation("Loop de captura remota finalizado para SessionId={SessionId}.", session.SessionId);
+        }
+    }
+
+    private async Task SendFrameInBackgroundAsync(
+        HubConnection connection,
+        RemoteFrameDto frame,
+        Guid sessionId,
+        SemaphoreSlim inFlightSends,
+        Func<long> getLastErrorLogTicks,
+        Action<long> setLastErrorLogTicks,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (connection.State == HubConnectionState.Connected)
+            {
+                await connection.SendAsync("SendFrame", frame, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Cancelamento normal
+        }
+        catch (Exception ex)
+        {
+            var nowTicks = Stopwatch.GetTimestamp();
+            var prevTicks = getLastErrorLogTicks();
+            if (prevTicks == 0 || (nowTicks - prevTicks) / (double)Stopwatch.Frequency > 10.0)
+            {
+                setLastErrorLogTicks(nowTicks);
+                _logger.LogWarning(ex, "Erro ao enviar frame da sessão remota {SessionId}.", sessionId);
+            }
+        }
+        finally
+        {
+            try
+            {
+                inFlightSends.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Semáforo já descartado durante encerramento forçado
+            }
         }
     }
 

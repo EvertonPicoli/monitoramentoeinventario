@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -28,21 +29,54 @@ public sealed record VirtualScreenBounds(
 public sealed record ScreenCaptureResult(
     bool Success,
     RemoteFrameDto? Frame,
-    string? ErrorMessage = null
+    string? ErrorMessage = null,
+    bool SkippedUnchanged = false
 );
 
 [SupportedOSPlatform("windows")]
-public sealed class WindowsScreenCapture
+public sealed class WindowsScreenCapture : IDisposable
 {
     private const uint MonitorInfoPrimaryFlag = 0x00000001;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
+    private const double KeepAliveIntervalSeconds = 1.5;
+    private const double MonitorCacheTtlSeconds = 2.0;
 
     private static readonly nint DpiAwarenessContextPerMonitorAwareV2 = new(-4);
     private static readonly Lazy<ImageCodecInfo?> JpegCodec = new(ResolveJpegCodec);
     private static int _dpiInitialized;
+
+    private readonly object _captureLock = new();
+    private readonly object _monitorCacheLock = new();
+
+    // Buffers reutilizáveis por instância para eliminar pressão de GC a cada frame
+    private Bitmap? _rawBitmap;
+    private Graphics? _rawGraphics;
+    private int _rawWidth;
+    private int _rawHeight;
+
+    private Bitmap? _scaledBitmap;
+    private Graphics? _scaledGraphics;
+    private int _scaledWidth;
+    private int _scaledHeight;
+
+    private MemoryStream? _jpegStream;
+    private EncoderParameters? _encoderParams;
+    private int _cachedQuality = -1;
+
+    // Estado de detecção rápida de frame idêntico (skip duplicate)
+    private Guid _lastSessionId;
+    private int _lastJpegLength;
+    private ulong _lastFrameHash;
+    private long _lastSentTimestampTicks;
+
+    // Cache leve de monitores para evitar EnumDisplayMonitors 30x/segundo
+    private List<MonitorBounds>? _cachedMonitors;
+    private long _monitorCacheTimestampTicks;
+
+    private bool _disposed;
 
     public WindowsScreenCapture()
     {
@@ -159,12 +193,46 @@ public sealed class WindowsScreenCapture
         return new VirtualScreenBounds(left, top, width, height);
     }
 
+    public List<MonitorBounds> GetMonitorBoundsCached()
+    {
+        var nowTicks = Stopwatch.GetTimestamp();
+        lock (_monitorCacheLock)
+        {
+            if (_cachedMonitors is not null &&
+                _cachedMonitors.Count > 0 &&
+                (nowTicks - _monitorCacheTimestampTicks) / (double)Stopwatch.Frequency < MonitorCacheTtlSeconds)
+            {
+                return _cachedMonitors;
+            }
+        }
+
+        var fresh = GetMonitorBounds();
+        lock (_monitorCacheLock)
+        {
+            _cachedMonitors = fresh;
+            _monitorCacheTimestampTicks = Stopwatch.GetTimestamp();
+        }
+
+        return fresh;
+    }
+
+    public void ResetFrameDeduplication()
+    {
+        lock (_captureLock)
+        {
+            _lastSessionId = Guid.Empty;
+            _lastJpegLength = 0;
+            _lastFrameHash = 0;
+            _lastSentTimestampTicks = 0;
+        }
+    }
+
     public ScreenCaptureResult CaptureFrame(
         Guid sessionId,
         RemoteStreamSettingsDto settings,
         long sequenceNumber)
     {
-        var monitors = GetMonitorBounds();
+        var monitors = GetMonitorBoundsCached();
         if (monitors.Count == 0)
         {
             return new ScreenCaptureResult(
@@ -177,7 +245,7 @@ public sealed class WindowsScreenCapture
             ? monitors[settings.MonitorIndex]
             : monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors[0];
 
-        var quality = Math.Clamp(settings.Quality, 30, 90);
+        var quality = Math.Clamp(settings.Quality, 30, 95);
         var scalePercent = Math.Clamp(settings.ScalePercent, 30, 100);
 
         var jpegCodec = JpegCodec.Value;
@@ -189,46 +257,83 @@ public sealed class WindowsScreenCapture
                 ErrorMessage: "Codec JPEG do GDI+ não encontrado no sistema.");
         }
 
-        try
+        lock (_captureLock)
         {
-            using var rawBitmap = new Bitmap(selectedMonitor.Width, selectedMonitor.Height, PixelFormat.Format24bppRgb);
-            using (var graphics = Graphics.FromImage(rawBitmap))
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            try
             {
-                graphics.CopyFromScreen(
+                EnsureRawBuffersLocked(selectedMonitor.Width, selectedMonitor.Height);
+
+                _rawGraphics!.CopyFromScreen(
                     selectedMonitor.Left,
                     selectedMonitor.Top,
                     0,
                     0,
                     new Size(selectedMonitor.Width, selectedMonitor.Height),
                     CopyPixelOperation.SourceCopy);
-            }
 
-            Bitmap? scaledBitmap = null;
-            try
-            {
-                var targetBitmap = rawBitmap;
+                var targetBitmap = _rawBitmap!;
                 if (scalePercent < 100)
                 {
                     var scaledWidth = Math.Max(1, (int)Math.Round(selectedMonitor.Width * (scalePercent / 100.0)));
                     var scaledHeight = Math.Max(1, (int)Math.Round(selectedMonitor.Height * (scalePercent / 100.0)));
 
-                    scaledBitmap = new Bitmap(scaledWidth, scaledHeight, PixelFormat.Format24bppRgb);
-                    using var resizeGraphics = Graphics.FromImage(scaledBitmap);
-                    resizeGraphics.InterpolationMode = InterpolationMode.Bilinear;
-                    resizeGraphics.CompositingQuality = CompositingQuality.HighSpeed;
-                    resizeGraphics.SmoothingMode = SmoothingMode.HighSpeed;
-                    resizeGraphics.PixelOffsetMode = PixelOffsetMode.Half;
-                    resizeGraphics.DrawImage(rawBitmap, 0, 0, scaledWidth, scaledHeight);
+                    EnsureScaledBuffersLocked(scaledWidth, scaledHeight);
 
-                    targetBitmap = scaledBitmap;
+                    var desiredInterpolation = quality >= 75
+                        ? InterpolationMode.Bilinear
+                        : InterpolationMode.Low;
+                    if (_scaledGraphics!.InterpolationMode != desiredInterpolation)
+                    {
+                        _scaledGraphics.InterpolationMode = desiredInterpolation;
+                    }
+
+                    _scaledGraphics.DrawImage(_rawBitmap!, 0, 0, scaledWidth, scaledHeight);
+                    targetBitmap = _scaledBitmap!;
                 }
 
-                using var ms = new MemoryStream();
-                using var encoderParams = new EncoderParameters(1);
-                encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, (long)quality);
-                targetBitmap.Save(ms, jpegCodec, encoderParams);
+                _jpegStream ??= new MemoryStream(capacity: 256 * 1024);
+                _jpegStream.Position = 0;
+                _jpegStream.SetLength(0);
 
-                var base64 = Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length);
+                var encoderParams = EnsureEncoderParamsLocked(quality);
+                targetBitmap.Save(_jpegStream, jpegCodec, encoderParams);
+
+                var jpegBuffer = _jpegStream.GetBuffer();
+                var jpegLength = (int)_jpegStream.Length;
+
+                var frameHash = ComputeFastFrameHash(
+                    jpegBuffer,
+                    jpegLength,
+                    selectedMonitor.Index,
+                    targetBitmap.Width,
+                    targetBitmap.Height,
+                    quality);
+
+                var nowTicks = Stopwatch.GetTimestamp();
+                var elapsedSinceLastSend = _lastSentTimestampTicks == 0
+                    ? double.MaxValue
+                    : (nowTicks - _lastSentTimestampTicks) / (double)Stopwatch.Frequency;
+
+                if (sessionId == _lastSessionId &&
+                    jpegLength == _lastJpegLength &&
+                    frameHash == _lastFrameHash &&
+                    elapsedSinceLastSend < KeepAliveIntervalSeconds)
+                {
+                    return new ScreenCaptureResult(
+                        Success: true,
+                        Frame: null,
+                        ErrorMessage: null,
+                        SkippedUnchanged: true);
+                }
+
+                _lastSessionId = sessionId;
+                _lastJpegLength = jpegLength;
+                _lastFrameHash = frameHash;
+                _lastSentTimestampTicks = nowTicks;
+
+                var base64 = Convert.ToBase64String(jpegBuffer, 0, jpegLength);
 
                 var frame = new RemoteFrameDto(
                     SessionId: sessionId,
@@ -241,34 +346,180 @@ public sealed class WindowsScreenCapture
                     TimestampUtc: DateTimeOffset.UtcNow,
                     SequenceNumber: sequenceNumber);
 
-                return new ScreenCaptureResult(true, frame);
+                return new ScreenCaptureResult(true, frame, SkippedUnchanged: false);
             }
-            finally
+            catch (Win32Exception ex)
             {
-                scaledBitmap?.Dispose();
+                ResetBuffersLocked();
+                return new ScreenCaptureResult(
+                    Success: false,
+                    Frame: null,
+                    ErrorMessage: $"Captura bloqueada pelo Windows (tela bloqueada, UAC ou desktop seguro): {ex.Message} (0x{ex.NativeErrorCode:X}).");
+            }
+            catch (ExternalException ex)
+            {
+                ResetBuffersLocked();
+                return new ScreenCaptureResult(
+                    Success: false,
+                    Frame: null,
+                    ErrorMessage: $"Falha GDI+ ao capturar/codificar tela: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                ResetBuffersLocked();
+                return new ScreenCaptureResult(
+                    Success: false,
+                    Frame: null,
+                    ErrorMessage: $"Erro inesperado na captura de tela: {ex.Message}");
             }
         }
-        catch (Win32Exception ex)
+    }
+
+    public void Dispose()
+    {
+        lock (_captureLock)
         {
-            return new ScreenCaptureResult(
-                Success: false,
-                Frame: null,
-                ErrorMessage: $"Captura bloqueada pelo Windows (tela bloqueada, UAC ou desktop seguro): {ex.Message} (0x{ex.NativeErrorCode:X}).");
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            ResetBuffersLocked();
+
+            _jpegStream?.Dispose();
+            _jpegStream = null;
+
+            _encoderParams?.Dispose();
+            _encoderParams = null;
+            _cachedQuality = -1;
         }
-        catch (ExternalException ex)
+    }
+
+    private void EnsureRawBuffersLocked(int width, int height)
+    {
+        if (_rawBitmap is not null && _rawGraphics is not null && _rawWidth == width && _rawHeight == height)
         {
-            return new ScreenCaptureResult(
-                Success: false,
-                Frame: null,
-                ErrorMessage: $"Falha GDI+ ao capturar/codificar tela: {ex.Message}");
+            return;
         }
-        catch (Exception ex)
+
+        _rawGraphics?.Dispose();
+        _rawBitmap?.Dispose();
+
+        _rawBitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        _rawGraphics = Graphics.FromImage(_rawBitmap);
+        _rawGraphics.CompositingMode = CompositingMode.SourceCopy;
+        _rawGraphics.CompositingQuality = CompositingQuality.HighSpeed;
+        _rawGraphics.SmoothingMode = SmoothingMode.HighSpeed;
+        _rawGraphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+        _rawWidth = width;
+        _rawHeight = height;
+    }
+
+    private void EnsureScaledBuffersLocked(int width, int height)
+    {
+        if (_scaledBitmap is not null && _scaledGraphics is not null && _scaledWidth == width && _scaledHeight == height)
         {
-            return new ScreenCaptureResult(
-                Success: false,
-                Frame: null,
-                ErrorMessage: $"Erro inesperado na captura de tela: {ex.Message}");
+            return;
         }
+
+        _scaledGraphics?.Dispose();
+        _scaledBitmap?.Dispose();
+
+        _scaledBitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        _scaledGraphics = Graphics.FromImage(_scaledBitmap);
+        _scaledGraphics.CompositingMode = CompositingMode.SourceCopy;
+        _scaledGraphics.CompositingQuality = CompositingQuality.HighSpeed;
+        _scaledGraphics.SmoothingMode = SmoothingMode.HighSpeed;
+        _scaledGraphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+        _scaledGraphics.InterpolationMode = InterpolationMode.Low;
+        _scaledWidth = width;
+        _scaledHeight = height;
+    }
+
+    private EncoderParameters EnsureEncoderParamsLocked(int quality)
+    {
+        if (_encoderParams is not null && _cachedQuality == quality)
+        {
+            return _encoderParams;
+        }
+
+        _encoderParams?.Dispose();
+        _encoderParams = new EncoderParameters(1);
+        _encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, (long)quality);
+        _cachedQuality = quality;
+        return _encoderParams;
+    }
+
+    private void ResetBuffersLocked()
+    {
+        _rawGraphics?.Dispose();
+        _rawGraphics = null;
+        _rawBitmap?.Dispose();
+        _rawBitmap = null;
+        _rawWidth = 0;
+        _rawHeight = 0;
+
+        _scaledGraphics?.Dispose();
+        _scaledGraphics = null;
+        _scaledBitmap?.Dispose();
+        _scaledBitmap = null;
+        _scaledWidth = 0;
+        _scaledHeight = 0;
+    }
+
+    /// <summary>
+    /// Hash FNV-1a 64-bit ultra-rápido amostrando 256 pontos distribuídos pelo buffer JPEG
+    /// + metadados de geometria/qualidade. Custo típico &lt; 0.01 ms.
+    /// </summary>
+    private static ulong ComputeFastFrameHash(
+        byte[] buffer,
+        int length,
+        int monitorIndex,
+        int width,
+        int height,
+        int quality)
+    {
+        const ulong offsetBasis = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+
+        var hash = offsetBasis;
+        hash = (hash ^ (ulong)length) * prime;
+        hash = (hash ^ (ulong)monitorIndex) * prime;
+        hash = (hash ^ (ulong)width) * prime;
+        hash = (hash ^ (ulong)height) * prime;
+        hash = (hash ^ (ulong)quality) * prime;
+
+        if (length <= 0)
+        {
+            return hash;
+        }
+
+        if (length <= 256)
+        {
+            for (var i = 0; i < length; i++)
+            {
+                hash = (hash ^ buffer[i]) * prime;
+            }
+
+            return hash;
+        }
+
+        var step = length / 256;
+        if (step < 1)
+        {
+            step = 1;
+        }
+
+        var idx = 0;
+        for (var sample = 0; sample < 256 && idx < length; sample++, idx += step)
+        {
+            hash = (hash ^ buffer[idx]) * prime;
+        }
+
+        // Também inclui o último byte útil do JPEG
+        hash = (hash ^ buffer[length - 1]) * prime;
+        return hash;
     }
 
     private static ImageCodecInfo? ResolveJpegCodec() =>

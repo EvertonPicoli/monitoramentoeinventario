@@ -18,6 +18,7 @@ import {
   Monitor,
   Power,
   RefreshCw,
+  Sliders,
   Terminal,
   Wifi,
   WifiOff,
@@ -37,20 +38,51 @@ import type {
 
 type ConsoleConnectionState = 'connecting' | 'connected' | 'unavailable' | 'ended';
 
-const QUALITY_OPTIONS = [
-  { label: 'Baixa (45%)', value: 45, scalePercent: 75 },
-  { label: 'Média (65%)', value: 65, scalePercent: 85 },
-  { label: 'Alta (85%)', value: 85, scalePercent: 100 },
+type StreamPresetId = 'fluid' | 'balanced' | 'sharp' | 'uhd';
+
+interface StreamPreset {
+  id: StreamPresetId;
+  label: string;
+  quality: number;
+  maxFps: number;
+  scalePercent: number;
+}
+
+const STREAM_PRESETS: readonly StreamPreset[] = [
+  { id: 'fluid', label: 'Fluido (25 FPS)', quality: 55, maxFps: 25, scalePercent: 75 },
+  { id: 'balanced', label: 'Equilibrado (20 FPS)', quality: 68, maxFps: 20, scalePercent: 80 },
+  { id: 'sharp', label: 'Alta Nitidez (15 FPS)', quality: 85, maxFps: 15, scalePercent: 100 },
+  { id: 'uhd', label: 'Ultra HD (30 FPS)', quality: 80, maxFps: 30, scalePercent: 100 },
 ] as const;
 
-const FPS_OPTIONS = [5, 10, 15, 20] as const;
+const QUALITY_OPTIONS = [
+  { label: '45%', value: 45 },
+  { label: '55%', value: 55 },
+  { label: '68%', value: 68 },
+  { label: '80%', value: 80 },
+  { label: '85%', value: 85 },
+] as const;
+
+const FPS_OPTIONS = [5, 10, 15, 20, 25, 30] as const;
+
+const SCALE_OPTIONS = [60, 75, 80, 85, 100] as const;
 
 const INITIAL_SETTINGS: RemoteStreamSettings = {
-  quality: 65,
-  maxFps: 10,
-  scalePercent: 85,
+  quality: 68,
+  maxFps: 20,
+  scalePercent: 80,
   monitorIndex: 0,
 };
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = window.atob(base64);
+  const length = binary.length;
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
 
 function mapMouseButton(button: number): RemoteMouseButton {
   if (button === 2) return 'Right';
@@ -105,10 +137,14 @@ export function RemoteAccessPage() {
   const settingsRef = useRef<RemoteStreamSettings>(INITIAL_SETTINGS);
   const lastMouseMoveTsRef = useRef<number>(0);
 
-  // Controle de decodificação de frames sem acúmulo de fila
-  const imageDecoderRef = useRef<HTMLImageElement | null>(null);
+  // Controle de decodificação assíncrona GPU (createImageBitmap) com drop-oldest queue (tamanho 1)
   const isDecodingRef = useRef<boolean>(false);
   const pendingFrameRef = useRef<RemoteFrame | null>(null);
+  const readyBitmapRef = useRef<{ bitmap: ImageBitmap; width: number; height: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const hasReceivedFrameRef = useRef<boolean>(false);
+  const latestLatencyMsRef = useRef<number | null>(null);
   const frameTimestampsRef = useRef<number[]>([]);
 
   const [connectionState, setConnectionState] = useState<ConsoleConnectionState>('connecting');
@@ -145,15 +181,31 @@ export function RemoteAccessPage() {
     'Equipamento Remoto';
   const deviceIp = deviceQuery.data?.primaryIpAddress || deviceQuery.data?.ipAddress;
 
-  // Atualiza FPS real recebido a cada 500ms
+  // Atualiza FPS real e latência a cada 500ms (evita re-renders React a 25-30Hz)
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = performance.now();
       const recent = frameTimestampsRef.current.filter((ts) => now - ts <= 1000);
       frameTimestampsRef.current = recent;
       setActualFps(recent.length);
+      setLatencyMs(latestLatencyMsRef.current);
     }, 500);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // Limpeza de recursos GPU/rAF ao desmontar o componente
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (readyBitmapRef.current) {
+        readyBitmapRef.current.bitmap.close();
+        readyBitmapRef.current = null;
+      }
+      pendingFrameRef.current = null;
+    };
   }, []);
 
   // Sincroniza estado de Tela Cheia
@@ -165,59 +217,99 @@ export function RemoteAccessPage() {
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  // Renderização de frame JPEG no canvas preservando proporção
-  const renderFrame = useCallback((frame: RemoteFrame) => {
-    const canvas = canvasRef.current;
-    if (!canvas || !frame.imageBase64) return;
+  // Desenha o bitmap pronto no próximo vsync via requestAnimationFrame e libera memória GPU imediatamente
+  const scheduleCanvasPaint = useCallback(() => {
+    if (rafIdRef.current !== null) return;
 
-    if (isDecodingRef.current) {
-      pendingFrameRef.current = frame;
-      return;
-    }
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      const ready = readyBitmapRef.current;
+      readyBitmapRef.current = null;
+      if (!ready) return;
 
-    isDecodingRef.current = true;
+      const { bitmap, width, height } = ready;
+      try {
+        const targetCanvas = canvasRef.current;
+        if (!targetCanvas) return;
 
-    if (!imageDecoderRef.current) {
-      imageDecoderRef.current = new Image();
-    }
-    const img = imageDecoderRef.current;
+        const w = width || bitmap.width;
+        const h = height || bitmap.height;
+        if (w <= 0 || h <= 0) return;
 
-    img.onload = () => {
-      const targetCanvas = canvasRef.current;
-      if (targetCanvas) {
-        const w = frame.width || img.naturalWidth;
-        const h = frame.height || img.naturalHeight;
-        if (w > 0 && h > 0) {
-          if (targetCanvas.width !== w || targetCanvas.height !== h) {
-            targetCanvas.width = w;
-            targetCanvas.height = h;
-            setResolution({ width: w, height: h });
-          }
-          const ctx = targetCanvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, w, h);
-          }
+        if (targetCanvas.width !== w || targetCanvas.height !== h) {
+          targetCanvas.width = w;
+          targetCanvas.height = h;
+          setResolution({ width: w, height: h });
         }
+
+        let ctx = canvasCtxRef.current;
+        if (!ctx || ctx.canvas !== targetCanvas) {
+          ctx = targetCanvas.getContext('2d', {
+            alpha: false,
+            desynchronized: true,
+          });
+          canvasCtxRef.current = ctx;
+        }
+
+        if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'medium';
+          ctx.drawImage(bitmap, 0, 0, w, h);
+        }
+      } finally {
+        bitmap.close();
       }
-
-      isDecodingRef.current = false;
-      const queued = pendingFrameRef.current;
-      if (queued) {
-        pendingFrameRef.current = null;
-        renderFrame(queued);
-      }
-    };
-
-    img.onerror = () => {
-      isDecodingRef.current = false;
-      pendingFrameRef.current = null;
-    };
-
-    const mimeFormat = frame.format?.toLowerCase() === 'png' ? 'png' : 'jpeg';
-    img.src = `data:image/${mimeFormat};base64,${frame.imageBase64}`;
+    });
   }, []);
 
-  // Envia evento de entrada (mouse/teclado) pelo SignalR
+  // Decodificação assíncrona fora da main thread com createImageBitmap + drop-oldest queue (tamanho 1)
+  const renderFrame = useCallback(
+    (frame: RemoteFrame) => {
+      if (!canvasRef.current || !frame.imageBase64) return;
+
+      if (isDecodingRef.current) {
+        // Drop-oldest: mantém apenas o frame mais recente, descartando intermediários
+        pendingFrameRef.current = frame;
+        return;
+      }
+
+      isDecodingRef.current = true;
+
+      const mimeType = frame.format?.toLowerCase() === 'png' ? 'image/png' : 'image/jpeg';
+
+      void (async () => {
+        try {
+          const blob = base64ToBlob(frame.imageBase64, mimeType);
+          const bitmap = await createImageBitmap(blob);
+
+          // Se um bitmap anterior ainda não foi desenhado neste vsync, libera-o antes de substituir
+          if (readyBitmapRef.current) {
+            readyBitmapRef.current.bitmap.close();
+          }
+
+          readyBitmapRef.current = {
+            bitmap,
+            width: frame.width || bitmap.width,
+            height: frame.height || bitmap.height,
+          };
+
+          scheduleCanvasPaint();
+        } catch {
+          // ignora frame corrompido ou abortado
+        } finally {
+          isDecodingRef.current = false;
+          const queued = pendingFrameRef.current;
+          if (queued) {
+            pendingFrameRef.current = null;
+            renderFrame(queued);
+          }
+        }
+      })();
+    },
+    [scheduleCanvasPaint]
+  );
+
+  // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
     const conn = connectionRef.current;
     const sessionId = sessionIdRef.current;
@@ -238,7 +330,7 @@ export function RemoteAccessPage() {
       ...event,
     };
 
-    void conn.invoke('SendInput', payload).catch(() => {
+    void conn.send('SendInput', payload).catch(() => {
       // ignora erro transitório em eventos de alta frequência
     });
   }, []);
@@ -319,9 +411,16 @@ export function RemoteAccessPage() {
     setStatusMessage('Estabelecendo canal seguro com o agente Windows...');
     setInlineError(null);
     setHasReceivedFrame(false);
+    hasReceivedFrameRef.current = false;
     setResolution(null);
     setLatencyMs(null);
+    latestLatencyMsRef.current = null;
     frameTimestampsRef.current = [];
+    pendingFrameRef.current = null;
+    if (readyBitmapRef.current) {
+      readyBitmapRef.current.bitmap.close();
+      readyBitmapRef.current = null;
+    }
     sessionIdRef.current = null;
 
     const hubUrl = `${getApiBaseUrl()}/hubs/remote`;
@@ -344,11 +443,14 @@ export function RemoteAccessPage() {
         const parsed = Date.parse(frame.timestampUtc);
         if (!Number.isNaN(parsed)) {
           const diff = Math.max(0, Math.min(9999, Date.now() - parsed));
-          setLatencyMs(Math.round(diff));
+          latestLatencyMsRef.current = Math.round(diff);
         }
       }
 
-      setHasReceivedFrame(true);
+      if (!hasReceivedFrameRef.current) {
+        hasReceivedFrameRef.current = true;
+        setHasReceivedFrame(true);
+      }
       renderFrame(frame);
     });
 
@@ -501,7 +603,7 @@ export function RemoteAccessPage() {
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (connectionState !== 'connected') return;
     const now = performance.now();
-    if (now - lastMouseMoveTsRef.current < 40) return;
+    if (now - lastMouseMoveTsRef.current < 16) return;
     lastMouseMoveTsRef.current = now;
 
     const coords = getNormalizedCoords(e);
@@ -614,6 +716,14 @@ export function RemoteAccessPage() {
     }
   };
 
+  const activePresetId: StreamPresetId | 'custom' =
+    STREAM_PRESETS.find(
+      (p) =>
+        p.quality === settings.quality &&
+        p.maxFps === settings.maxFps &&
+        p.scalePercent === settings.scalePercent
+    )?.id ?? 'custom';
+
   const statusBadge = {
     connecting: {
       label: 'Conectando...',
@@ -714,34 +824,72 @@ export function RemoteAccessPage() {
 
         {/* Direita: Controles em Tempo Real */}
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* Modo (Preset Rápido) */}
+          <label
+            className="inline-flex items-center gap-1 rounded-lg border border-brand-500/40 bg-brand-500/10 px-2 py-1 text-[11px] text-brand-300"
+            title="Preset de desempenho e qualidade"
+          >
+            <Sliders className="h-3 w-3 text-brand-400" />
+            <span className="hidden xl:inline">Modo</span>
+            <select
+              aria-label="Modo de transmissão"
+              value={activePresetId}
+              disabled={connectionState !== 'connected'}
+              onChange={(e) => {
+                const preset = STREAM_PRESETS.find((p) => p.id === e.target.value);
+                if (preset) {
+                  applyStreamSettings({
+                    quality: preset.quality,
+                    maxFps: preset.maxFps,
+                    scalePercent: preset.scalePercent,
+                  });
+                }
+              }}
+              className="bg-transparent font-semibold text-slate-100 focus:outline-none disabled:opacity-50"
+            >
+              {STREAM_PRESETS.map((preset) => (
+                <option
+                  key={preset.id}
+                  value={preset.id}
+                  className="bg-slate-900 text-slate-100"
+                >
+                  {preset.label}
+                </option>
+              ))}
+              {activePresetId === 'custom' && (
+                <option value="custom" className="bg-slate-900 text-slate-300">
+                  Personalizado
+                </option>
+              )}
+            </select>
+          </label>
+
           {/* Qualidade */}
-          <label className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400">
-            <span className="hidden xl:inline">Qualidade</span>
+          <label
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400"
+            title="Qualidade JPEG"
+          >
+            <span className="hidden 2xl:inline">Qualidade</span>
             <select
               aria-label="Qualidade da imagem"
               value={settings.quality}
               disabled={connectionState !== 'connected'}
-              onChange={(e) => {
-                const selected = QUALITY_OPTIONS.find((q) => q.value === Number(e.target.value));
-                if (selected) {
-                  applyStreamSettings({
-                    quality: selected.value,
-                    scalePercent: selected.scalePercent,
-                  });
-                }
-              }}
-              className="bg-transparent font-medium text-slate-100 focus:outline-none disabled:opacity-50"
+              onChange={(e) => applyStreamSettings({ quality: Number(e.target.value) })}
+              className="bg-transparent font-mono font-medium text-slate-100 focus:outline-none disabled:opacity-50"
             >
               {QUALITY_OPTIONS.map((q) => (
                 <option key={q.value} value={q.value} className="bg-slate-900 text-slate-100">
-                  {q.label}
+                  Q {q.label}
                 </option>
               ))}
             </select>
           </label>
 
           {/* FPS */}
-          <label className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400">
+          <label
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400"
+            title="FPS máximo"
+          >
             <span>FPS</span>
             <select
               aria-label="FPS máximo"
@@ -753,6 +901,27 @@ export function RemoteAccessPage() {
               {FPS_OPTIONS.map((fps) => (
                 <option key={fps} value={fps} className="bg-slate-900 text-slate-100">
                   {fps}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/* Escala */}
+          <label
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400"
+            title="Escala da resolução capturada"
+          >
+            <span className="hidden 2xl:inline">Escala</span>
+            <select
+              aria-label="Escala da resolução"
+              value={settings.scalePercent}
+              disabled={connectionState !== 'connected'}
+              onChange={(e) => applyStreamSettings({ scalePercent: Number(e.target.value) })}
+              className="bg-transparent font-mono font-medium text-slate-100 focus:outline-none disabled:opacity-50"
+            >
+              {SCALE_OPTIONS.map((scale) => (
+                <option key={scale} value={scale} className="bg-slate-900 text-slate-100">
+                  {scale}%
                 </option>
               ))}
             </select>

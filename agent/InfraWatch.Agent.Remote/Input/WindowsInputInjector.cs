@@ -252,7 +252,7 @@ public sealed class WindowsInputInjector
         out int absX,
         out int absY)
     {
-        var monitors = _screenCapture.GetMonitorBounds();
+        var monitors = _screenCapture.GetMonitorBoundsCached();
         if (monitors.Count == 0)
         {
             absX = 0;

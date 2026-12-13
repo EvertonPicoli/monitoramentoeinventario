@@ -75,13 +75,23 @@ public sealed class DirectDesktopBackend : IRemoteDesktopBackend
         return Task.FromResult(ok);
     }
 
-    public Task StopSessionAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task StopSessionAsync(CancellationToken ct = default)
+    {
+        _capture.ResetFrameDeduplication();
+        return Task.CompletedTask;
+    }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        _capture.Dispose();
+        return ValueTask.CompletedTask;
+    }
 }
 
 internal static class RemoteHelperIpcProtocol
 {
+    public const int DefaultPipeBufferSize = 65536;
+
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -91,6 +101,8 @@ internal static class RemoteHelperIpcProtocol
     };
 
     public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    public static string GetInputPipeName(string mainPipeName) => $"{mainPipeName}.input";
 }
 
 internal sealed record HelperIpcRequest(
@@ -107,7 +119,8 @@ internal sealed record HelperIpcResponse(
     string? Error = null,
     List<RemoteMonitorInfoDto>? Monitors = null,
     RemoteFrameDto? Frame = null,
-    bool InputInjected = false
+    bool InputInjected = false,
+    bool SkippedUnchanged = false
 );
 
 [SupportedOSPlatform("windows")]
@@ -122,10 +135,18 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
 
     private readonly ILogger<Session0HelperDesktopBackend> _logger;
     private readonly SemaphoreSlim _ipcLock = new(1, 1);
+    private readonly SemaphoreSlim _inputLock = new(1, 1);
 
+    // Canal principal persistente (captura + controle)
     private NamedPipeServerStream? _pipeServer;
     private StreamReader? _reader;
     private StreamWriter? _writer;
+
+    // Canal dedicado persistente de baixa latência para comandos de input (mouse/teclado)
+    private NamedPipeServerStream? _inputPipeServer;
+    private StreamReader? _inputReader;
+    private StreamWriter? _inputWriter;
+
     private Process? _helperProcess;
     private uint _helperSessionId = NoActiveSession;
     private bool _disposed;
@@ -167,19 +188,70 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
                 ErrorMessage: "Sem comunicação com o helper de desktop na sessão ativa do usuário.");
         }
 
-        return new ScreenCaptureResult(response.Success, response.Frame, response.Error);
+        return new ScreenCaptureResult(
+            response.Success,
+            response.Frame,
+            response.Error,
+            response.SkippedUnchanged);
     }
 
     public async Task<bool> InjectInputAsync(RemoteInputEventDto input, int monitorIndex = 0, CancellationToken ct = default)
     {
-        var response = await SendCommandAsync(
-            new HelperIpcRequest(
-                Command: "input",
-                Input: input,
-                MonitorIndex: monitorIndex),
-            ct);
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
-        return response?.Success == true && response.InputInjected;
+        // Garante que o helper está ativo sem segurar _inputLock (evita qualquer risco de deadlock)
+        if (!IsInputChannelReady())
+        {
+            await _ipcLock.WaitAsync(ct);
+            try
+            {
+                if (!await EnsureHelperRunningLockedAsync(ct))
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                _ipcLock.Release();
+            }
+        }
+
+        var request = new HelperIpcRequest(
+            Command: "input",
+            Input: input,
+            MonitorIndex: monitorIndex);
+
+        // Envia pelo canal dedicado de input (não bloqueado pela captura de frames)
+        await _inputLock.WaitAsync(ct);
+        try
+        {
+            if (_inputPipeServer is not { IsConnected: true } || _inputWriter is null || _inputReader is null)
+            {
+                return false;
+            }
+
+            var json = JsonSerializer.Serialize(request, RemoteHelperIpcProtocol.JsonOptions);
+            await _inputWriter.WriteLineAsync(json.AsMemory(), ct);
+            await _inputWriter.FlushAsync(ct);
+
+            var responseLine = await _inputReader.ReadLineAsync(ct);
+            if (string.IsNullOrWhiteSpace(responseLine))
+            {
+                return false;
+            }
+
+            var response = JsonSerializer.Deserialize<HelperIpcResponse>(responseLine, RemoteHelperIpcProtocol.JsonOptions);
+            return response?.Success == true && response.InputInjected;
+        }
+        catch (IOException ex)
+        {
+            _logger.LogDebug(ex, "Falha de I/O no canal rápido de input do helper Session 0.");
+            return false;
+        }
+        finally
+        {
+            _inputLock.Release();
+        }
     }
 
     public async Task StopSessionAsync(CancellationToken ct = default)
@@ -212,8 +284,15 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
         {
             _ipcLock.Release();
             _ipcLock.Dispose();
+            _inputLock.Dispose();
         }
     }
+
+    private bool IsInputChannelReady() =>
+        _inputPipeServer is { IsConnected: true } &&
+        _inputWriter is not null &&
+        _inputReader is not null &&
+        _helperProcess is { HasExited: false };
 
     private async Task<HelperIpcResponse?> SendCommandAsync(HelperIpcRequest request, CancellationToken ct)
     {
@@ -273,6 +352,7 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
 
         var isHealthy =
             _pipeServer is { IsConnected: true } &&
+            _inputPipeServer is { IsConnected: true } &&
             _helperProcess is { HasExited: false } &&
             _helperSessionId == activeSessionId;
 
@@ -284,6 +364,7 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
         await TearDownHelperLockedAsync(sendStopCommand: false);
 
         var pipeName = $"InfraWatch.RemoteHelper.{Guid.NewGuid():N}";
+        var inputPipeName = RemoteHelperIpcProtocol.GetInputPipeName(pipeName);
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath))
         {
@@ -325,7 +406,17 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
                 PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous,
                 inBufferSize: 1024 * 1024,
-                outBufferSize: 64 * 1024,
+                outBufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                pipeSecurity);
+
+            _inputPipeServer = NamedPipeServerStreamAcl.Create(
+                inputPipeName,
+                PipeDirection.InOut,
+                maxNumberOfServerInstances: 1,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous,
+                inBufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                outBufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
                 pipeSecurity);
 
             CreateEnvironmentBlock(out envBlock, primaryToken, bInherit: false);
@@ -375,14 +466,49 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
             using var connectTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectTimeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-            await _pipeServer.WaitForConnectionAsync(connectTimeoutCts.Token);
-            _reader = new StreamReader(_pipeServer, RemoteHelperIpcProtocol.Utf8NoBom, detectEncodingFromByteOrderMarks: false, bufferSize: 65536, leaveOpen: true);
-            _writer = new StreamWriter(_pipeServer, RemoteHelperIpcProtocol.Utf8NoBom, bufferSize: 16384, leaveOpen: true)
+            await Task.WhenAll(
+                _pipeServer.WaitForConnectionAsync(connectTimeoutCts.Token),
+                _inputPipeServer.WaitForConnectionAsync(connectTimeoutCts.Token));
+
+            _reader = new StreamReader(
+                _pipeServer,
+                RemoteHelperIpcProtocol.Utf8NoBom,
+                detectEncodingFromByteOrderMarks: false,
+                bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                leaveOpen: true);
+            _writer = new StreamWriter(
+                _pipeServer,
+                RemoteHelperIpcProtocol.Utf8NoBom,
+                bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                leaveOpen: true)
             {
                 AutoFlush = false
             };
 
-            _logger.LogInformation("Remote helper iniciado com sucesso na SessionId={SessionId} (PID={Pid}).", activeSessionId, procInfo.dwProcessId);
+            await _inputLock.WaitAsync(ct);
+            try
+            {
+                _inputReader = new StreamReader(
+                    _inputPipeServer,
+                    RemoteHelperIpcProtocol.Utf8NoBom,
+                    detectEncodingFromByteOrderMarks: false,
+                    bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                    leaveOpen: true);
+                _inputWriter = new StreamWriter(
+                    _inputPipeServer,
+                    RemoteHelperIpcProtocol.Utf8NoBom,
+                    bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                    leaveOpen: true)
+                {
+                    AutoFlush = false
+                };
+            }
+            finally
+            {
+                _inputLock.Release();
+            }
+
+            _logger.LogInformation("Remote helper iniciado com sucesso na SessionId={SessionId} (PID={Pid}) com canal dedicado de input.", activeSessionId, procInfo.dwProcessId);
             return true;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -464,6 +590,35 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
             {
                 // Ignora erro ao enviar stop durante teardown
             }
+        }
+
+        // Fecha o canal dedicado de input sob _inputLock (ordem fixa: _ipcLock -> _inputLock)
+        await _inputLock.WaitAsync();
+        try
+        {
+            _inputWriter?.Dispose();
+            _inputWriter = null;
+
+            _inputReader?.Dispose();
+            _inputReader = null;
+
+            if (_inputPipeServer is not null)
+            {
+                try
+                {
+                    await _inputPipeServer.DisposeAsync();
+                }
+                catch
+                {
+                    // Ignora erro no dispose do pipe de input
+                }
+
+                _inputPipeServer = null;
+            }
+        }
+        finally
+        {
+            _inputLock.Release();
         }
 
         _writer?.Dispose();
@@ -594,8 +749,9 @@ public static class RemoteHelperHost
             return 2;
         }
 
-        var capture = new WindowsScreenCapture();
+        using var capture = new WindowsScreenCapture();
         var injector = new WindowsInputInjector(capture);
+        var inputPipeName = RemoteHelperIpcProtocol.GetInputPipeName(pipeName);
 
         try
         {
@@ -605,15 +761,124 @@ public static class RemoteHelperHost
                 direction: PipeDirection.InOut,
                 options: PipeOptions.Asynchronous);
 
-            await pipeClient.ConnectAsync(timeout: 10_000, ct);
+            await using var inputPipeClient = new NamedPipeClientStream(
+                serverName: ".",
+                pipeName: inputPipeName,
+                direction: PipeDirection.InOut,
+                options: PipeOptions.Asynchronous);
 
-            using var reader = new StreamReader(pipeClient, RemoteHelperIpcProtocol.Utf8NoBom, detectEncodingFromByteOrderMarks: false, bufferSize: 16384, leaveOpen: true);
-            using var writer = new StreamWriter(pipeClient, RemoteHelperIpcProtocol.Utf8NoBom, bufferSize: 1024 * 1024, leaveOpen: true)
+            await Task.WhenAll(
+                pipeClient.ConnectAsync(timeout: 10_000, ct),
+                inputPipeClient.ConnectAsync(timeout: 10_000, ct));
+
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var inputLoopTask = RunInputLoopAsync(inputPipeClient, injector, sessionCts.Token);
+
+            using var reader = new StreamReader(
+                pipeClient,
+                RemoteHelperIpcProtocol.Utf8NoBom,
+                detectEncodingFromByteOrderMarks: false,
+                bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                leaveOpen: true);
+            using var writer = new StreamWriter(
+                pipeClient,
+                RemoteHelperIpcProtocol.Utf8NoBom,
+                bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+                leaveOpen: true)
             {
                 AutoFlush = false
             };
 
-            while (!ct.IsCancellationRequested && pipeClient.IsConnected)
+            try
+            {
+                while (!sessionCts.Token.IsCancellationRequested && pipeClient.IsConnected)
+                {
+                    var line = await reader.ReadLineAsync(sessionCts.Token);
+                    if (line is null)
+                    {
+                        break;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    HelperIpcRequest? req;
+                    try
+                    {
+                        req = JsonSerializer.Deserialize<HelperIpcRequest>(line, RemoteHelperIpcProtocol.JsonOptions);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteResponseAsync(writer, new HelperIpcResponse(false, $"Payload IPC inválido: {ex.Message}"), sessionCts.Token);
+                        continue;
+                    }
+
+                    if (req is null)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(req.Command, "stop", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await WriteResponseAsync(writer, new HelperIpcResponse(true), sessionCts.Token);
+                        break;
+                    }
+
+                    var response = HandleRequest(req, capture, injector);
+                    await WriteResponseAsync(writer, response, sessionCts.Token);
+                }
+            }
+            finally
+            {
+                sessionCts.Cancel();
+                try
+                {
+                    await inputLoopTask.WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                catch
+                {
+                    // Encerramento normal do loop de input
+                }
+            }
+
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[RemoteHelper] Erro fatal: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static async Task RunInputLoopAsync(
+        NamedPipeClientStream inputPipeClient,
+        WindowsInputInjector injector,
+        CancellationToken ct)
+    {
+        using var reader = new StreamReader(
+            inputPipeClient,
+            RemoteHelperIpcProtocol.Utf8NoBom,
+            detectEncodingFromByteOrderMarks: false,
+            bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+            leaveOpen: true);
+        using var writer = new StreamWriter(
+            inputPipeClient,
+            RemoteHelperIpcProtocol.Utf8NoBom,
+            bufferSize: RemoteHelperIpcProtocol.DefaultPipeBufferSize,
+            leaveOpen: true)
+        {
+            AutoFlush = false
+        };
+
+        try
+        {
+            while (!ct.IsCancellationRequested && inputPipeClient.IsConnected)
             {
                 var line = await reader.ReadLineAsync(ct);
                 if (line is null)
@@ -633,35 +898,27 @@ public static class RemoteHelperHost
                 }
                 catch (Exception ex)
                 {
-                    await WriteResponseAsync(writer, new HelperIpcResponse(false, $"Payload IPC inválido: {ex.Message}"), ct);
+                    await WriteResponseAsync(writer, new HelperIpcResponse(false, $"Payload IPC de input inválido: {ex.Message}"), ct);
                     continue;
                 }
 
-                if (req is null)
+                if (req?.Input is null)
                 {
+                    await WriteResponseAsync(writer, new HelperIpcResponse(false, Error: "Evento de input ausente."), ct);
                     continue;
                 }
 
-                if (string.Equals(req.Command, "stop", StringComparison.OrdinalIgnoreCase))
-                {
-                    await WriteResponseAsync(writer, new HelperIpcResponse(true), ct);
-                    break;
-                }
-
-                var response = HandleRequest(req, capture, injector);
-                await WriteResponseAsync(writer, response, ct);
+                var ok = injector.Inject(req.Input, req.MonitorIndex);
+                await WriteResponseAsync(writer, new HelperIpcResponse(true, InputInjected: ok), ct);
             }
-
-            return 0;
         }
         catch (OperationCanceledException)
         {
-            return 0;
+            // Encerramento normal
         }
-        catch (Exception ex)
+        catch (IOException)
         {
-            Console.Error.WriteLine($"[RemoteHelper] Erro fatal: {ex.Message}");
-            return 1;
+            // Pipe fechado pelo servidor
         }
     }
 
@@ -684,7 +941,8 @@ public static class RemoteHelperHost
                 return new HelperIpcResponse(
                     Success: result.Success,
                     Error: result.ErrorMessage,
-                    Frame: result.Frame);
+                    Frame: result.Frame,
+                    SkippedUnchanged: result.SkippedUnchanged);
             }
 
             case "input":
