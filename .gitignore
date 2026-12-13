@@ -1,0 +1,32 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.log
+TestResults/
+coverage/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+playwright-report/
+test-results/
+
+# Local DB / Env / Secrets
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.pfx
+*.key
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vs/
+.idea/
