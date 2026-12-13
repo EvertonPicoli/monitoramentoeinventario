@@ -161,9 +161,9 @@ public sealed class RemoteAccessClientService : BackgroundService
 
     private Uri ResolveHubUri(AgentIdentity identity)
     {
-        var rawUrl = !string.IsNullOrWhiteSpace(_options.Value.ServerUrl)
-            ? _options.Value.ServerUrl
-            : identity.ServerUrl;
+        var rawUrl = !string.IsNullOrWhiteSpace(identity.ServerUrl)
+            ? identity.ServerUrl
+            : _options.Value.ServerUrl;
 
         if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl.TrimEnd('/'), UriKind.Absolute, out var baseUri))
         {
