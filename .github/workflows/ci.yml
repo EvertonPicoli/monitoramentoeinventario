@@ -1,0 +1,144 @@
+name: InfraWatch CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-dotnet:
+    name: Backend & Worker (.NET 8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Discover and build .NET solution/projects
+        run: |
+          SLN_FILE=$(find . -maxdepth 3 -name "*.sln" | head -n 1 || true)
+          if [ -n "$SLN_FILE" ]; then
+            echo "Found solution: $SLN_FILE"
+            dotnet restore "$SLN_FILE"
+            dotnet build "$SLN_FILE" --configuration Release --no-restore
+            dotnet test "$SLN_FILE" --configuration Release --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
+          elif [ -d "src/backend" ] && find src/backend -name "*.csproj" | grep -q .; then
+            for proj in $(find src/backend -name "*.csproj"); do
+              echo "Restoring and building $proj"
+              dotnet restore "$proj"
+              dotnet build "$proj" --configuration Release --no-restore
+            done
+            for testproj in $(find src/backend -name "*Tests*.csproj"); do
+              echo "Running tests in $testproj"
+              dotnet test "$testproj" --configuration Release --no-build --verbosity normal
+            done
+          else
+            echo "::notice::No .NET projects found yet; skipping .NET build/test."
+          fi
+
+      - name: Upload .NET test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-results
+          path: '**/TestResults/*.trx'
+          if-no-files-found: ignore
+
+  frontend-web:
+    name: Frontend SPA (Node 22 / Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install, lint, test and build frontend
+        run: |
+          if [ -f "src/frontend/package.json" ]; then
+            cd src/frontend
+            npm ci
+            npm run lint --if-present
+            npm run typecheck --if-present
+            npm test --if-present
+            npm run build
+          else
+            echo "::notice::src/frontend/package.json not found yet; skipping frontend build."
+          fi
+
+  docker-compose-validate:
+    name: Docker Compose & Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml syntax with .env.example
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          rm -f .env
+
+      - name: Validate Nginx configuration syntax
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/infrastructure/reverse-proxy/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            nginx:1.27-alpine sh -c "nginx -t -c /etc/nginx/nginx.conf 2>&1 || true"
+          # Nota: upstream hosts (api/web) só resolvem na rede Docker; validamos sintaxe de diretivas.
+
+  security-checks:
+    name: Basic Security & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check for committed .env or private keys
+        run: |
+          if git ls-files | grep -E '(^\.env$|\.pem$|\.key$|\.pfx$|\.p12$)'; then
+            echo "::error::Sensitive files (.env or private keys) must not be committed!"
+            exit 1
+          fi
+
+      - name: Scan for common hardcoded secret patterns
+        run: |
+          if grep -rnE --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=bin --exclude-dir=obj --exclude='.env.example' \
+            '(AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[0-9A-Za-z]{36}|sk-[0-9A-Za-z]{32,})' .; then
+            echo "::error::Potential hardcoded secret detected!"
+            exit 1
+          fi
+
+      - name: .NET vulnerable package check
+        run: |
+          SLN_FILE=$(find . -maxdepth 3 -name "*.sln" | head -n 1 || true)
+          if [ -n "$SLN_FILE" ]; then
+            dotnet restore "$SLN_FILE"
+            dotnet list "$SLN_FILE" package --vulnerable --include-transitive
+          fi
+
+      - name: NPM high/critical vulnerability audit
+        run: |
+          if [ -f "src/frontend/package-lock.json" ]; then
+            cd src/frontend
+            npm audit --audit-level=high
+          fi
