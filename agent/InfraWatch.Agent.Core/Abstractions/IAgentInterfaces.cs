@@ -62,6 +62,15 @@ public interface ICredentialStore
     Task ClearAsync(CancellationToken cancellationToken = default);
 }
 
+public interface IAgentStatusTracker
+{
+    void SetEnrolled(Guid deviceId, string? serverUrl);
+    void SetNotEnrolled(string? serverUrl);
+    void SetHeartbeat(DateTimeOffset heartbeatUtc);
+    void SetRemoteConnected(bool connected);
+    AgentPublicStatus GetSnapshot();
+}
+
 public interface IAgentTransport
 {
     Task<AgentEnrollResponse> EnrollAsync(AgentEnrollRequest request, CancellationToken cancellationToken = default);

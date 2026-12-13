@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>InfraWatch.Agent.Tray</RootNamespace>
+    <AssemblyName>InfraWatch.Agent.Tray</AssemblyName>
+    <Version>1.0.1</Version>
+    <Product>InfraWatch Enterprise Agent</Product>
+    <Company>InfraWatch Enterprise</Company>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\InfraWatch.Agent.Core\InfraWatch.Agent.Core.csproj" />
+    <ProjectReference Include="..\InfraWatch.Agent.Storage\InfraWatch.Agent.Storage.csproj" />
+  </ItemGroup>
+
+</Project>

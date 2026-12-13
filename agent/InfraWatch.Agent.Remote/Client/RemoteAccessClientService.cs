@@ -27,6 +27,7 @@ public sealed class RemoteAccessClientService : BackgroundService
     private readonly IRemoteDesktopBackend _desktopBackend;
     private readonly IOptions<AgentOptions> _options;
     private readonly ILogger<RemoteAccessClientService> _logger;
+    private readonly IAgentStatusTracker? _statusTracker;
 
     private readonly ConcurrentDictionary<Guid, ActiveCaptureSession> _activeSessions = new();
     private HubConnection? _connection;
@@ -35,12 +36,14 @@ public sealed class RemoteAccessClientService : BackgroundService
         ICredentialStore credentialStore,
         IRemoteDesktopBackend desktopBackend,
         IOptions<AgentOptions> options,
-        ILogger<RemoteAccessClientService> logger)
+        ILogger<RemoteAccessClientService> logger,
+        IAgentStatusTracker? statusTracker = null)
     {
         _credentialStore = credentialStore;
         _desktopBackend = desktopBackend;
         _options = options;
         _logger = logger;
+        _statusTracker = statusTracker;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -71,6 +74,7 @@ public sealed class RemoteAccessClientService : BackgroundService
                 if (_connection.State == HubConnectionState.Disconnected)
                 {
                     await _connection.StartAsync(stoppingToken);
+                    _statusTracker?.SetRemoteConnected(true);
                     _logger.LogInformation("Canal SignalR de Acesso Remoto conectado com sucesso ({HubUri}).", hubUri);
                 }
 
@@ -97,6 +101,7 @@ public sealed class RemoteAccessClientService : BackgroundService
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        _statusTracker?.SetRemoteConnected(false);
         await StopAllSessionsAsync();
 
         if (_connection is not null)
@@ -224,18 +229,21 @@ public sealed class RemoteAccessClientService : BackgroundService
     {
         connection.Reconnecting += ex =>
         {
+            _statusTracker?.SetRemoteConnected(false);
             _logger.LogWarning(ex, "Canal SignalR de Acesso Remoto reconectando...");
             return Task.CompletedTask;
         };
 
         connection.Reconnected += connectionId =>
         {
+            _statusTracker?.SetRemoteConnected(true);
             _logger.LogInformation("Canal SignalR de Acesso Remoto reconectado (ConnectionId={ConnectionId}).", connectionId);
             return Task.CompletedTask;
         };
 
         connection.Closed += async ex =>
         {
+            _statusTracker?.SetRemoteConnected(false);
             _logger.LogWarning(ex, "Canal SignalR de Acesso Remoto desconectado. Encerrando loops de captura ativos.");
             await StopAllSessionsAsync();
         };

@@ -13,6 +13,7 @@ using InfraWatch.Agent.Remote.Session;
 using InfraWatch.Agent.Services;
 using InfraWatch.Agent.Storage.Credentials;
 using InfraWatch.Agent.Storage.Queue;
+using InfraWatch.Agent.Storage.Status;
 using InfraWatch.Agent.Transport.Http;
 using InfraWatch.Agent.Transport.Update;
 using InfraWatch.Agent.Workers;
@@ -83,9 +84,10 @@ public static class Program
         builder.Services.AddSingleton<IServerRoleCollector, WindowsServerRoleCollector>();
         builder.Services.AddSingleton<IBackupAdapter, IperiusBackupAdapter>();
 
-        // Storage SQLite & Credenciais DPAPI
+        // Storage SQLite, Credenciais DPAPI e Status Público
         builder.Services.AddSingleton<IAgentStorage, SqliteOfflineQueue>();
         builder.Services.AddSingleton<ICredentialStore, DpapiCredentialStore>();
+        builder.Services.AddSingleton<IAgentStatusTracker, AgentPublicStatusStore>();
 
         // Transporte HTTP + Updater
         builder.Services.AddHttpClient<IAgentTransport, HttpAgentTransport>((sp, client) =>

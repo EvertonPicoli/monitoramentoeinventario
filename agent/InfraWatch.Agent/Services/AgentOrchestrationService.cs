@@ -42,6 +42,7 @@ public sealed class AgentOrchestrationService
     private readonly AgentUpdaterService _updaterService;
     private readonly AgentOptions _options;
     private readonly ILogger<AgentOrchestrationService> _logger;
+    private readonly IAgentStatusTracker? _statusTracker;
 
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
     private readonly Queue<string> _recentErrors = new();
@@ -64,7 +65,8 @@ public sealed class AgentOrchestrationService
         IAgentTransport transport,
         AgentUpdaterService updaterService,
         IOptions<AgentOptions> options,
-        ILogger<AgentOrchestrationService> logger)
+        ILogger<AgentOrchestrationService> logger,
+        IAgentStatusTracker? statusTracker = null)
     {
         _sensorProviders = sensorProviders;
         _inventoryCollector = inventoryCollector;
@@ -79,6 +81,7 @@ public sealed class AgentOrchestrationService
         _updaterService = updaterService;
         _options = options.Value;
         _logger = logger;
+        _statusTracker = statusTracker;
     }
 
     public async Task<AgentIdentity?> EnsureEnrolledAsync(CancellationToken cancellationToken = default)
@@ -92,6 +95,7 @@ public sealed class AgentOrchestrationService
             {
                 _options.ServerUrl = existing.ServerUrl;
             }
+            _statusTracker?.SetEnrolled(existing.DeviceId, existing.ServerUrl ?? _options.ServerUrl);
             return existing;
         }
 
@@ -103,6 +107,7 @@ public sealed class AgentOrchestrationService
             return await EnrollAsync(_options.ServerUrl, _options.EnrollmentToken, cancellationToken);
         }
 
+        _statusTracker?.SetNotEnrolled(_options.ServerUrl);
         return null;
     }
 
@@ -152,6 +157,7 @@ public sealed class AgentOrchestrationService
         };
 
         await _credentialStore.SaveAsync(identity, cancellationToken);
+        _statusTracker?.SetEnrolled(identity.DeviceId, identity.ServerUrl);
         ApplyRemoteConfiguration(response.Configuration);
 
         _logger.LogInformation("Agente registrado com sucesso. DeviceId={DeviceId}, TenantId={TenantId}", identity.DeviceId, identity.TenantId);
@@ -177,6 +183,8 @@ public sealed class AgentOrchestrationService
 
             var response = await _transport.SendHeartbeatAsync(identity, request, cancellationToken);
             MarkSyncSuccess();
+            _statusTracker?.SetEnrolled(identity.DeviceId, identity.ServerUrl ?? _options.ServerUrl);
+            _statusTracker?.SetHeartbeat(DateTimeOffset.UtcNow);
 
             if (response.ConfigurationChanged)
             {

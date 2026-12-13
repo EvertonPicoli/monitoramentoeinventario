@@ -7,6 +7,7 @@ using InfraWatch.Agent.Core.Models;
 using InfraWatch.Agent.Core.Normalization;
 using InfraWatch.Agent.Storage.Credentials;
 using InfraWatch.Agent.Storage.Queue;
+using InfraWatch.Agent.Storage.Status;
 using InfraWatch.Agent.Transport.Http;
 using InfraWatch.Agent.Transport.Update;
 using InfraWatch.Contracts.Agent;
@@ -239,6 +240,35 @@ public sealed class StorageAndSecurityTests : IDisposable
             var leftoverFiles = Directory.GetFiles(updatesDir, "*1.2.1*.msi");
             Assert.Empty(leftoverFiles);
         }
+    }
+
+    [Fact]
+    public void AgentPublicStatusStore_ShouldPersistNonSensitiveStatusJson()
+    {
+        var opts = Options.Create(new AgentOptions { DataDirectory = _tempDir });
+        var store = new AgentPublicStatusStore(opts, NullLogger<AgentPublicStatusStore>.Instance);
+
+        var deviceId = Guid.NewGuid();
+        var heartbeatUtc = DateTimeOffset.UtcNow;
+
+        store.SetEnrolled(deviceId, "http://127.0.0.1:5050/");
+        store.SetHeartbeat(heartbeatUtc);
+        store.SetRemoteConnected(true);
+
+        var statusPath = Path.Combine(_tempDir, AgentPublicStatusStore.StatusFileName);
+        Assert.True(File.Exists(statusPath));
+
+        var rawJson = File.ReadAllText(statusPath);
+        Assert.DoesNotContain("credential", rawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("token", rawJson, StringComparison.OrdinalIgnoreCase);
+
+        var readBack = AgentPublicStatusStore.TryRead(_tempDir);
+        Assert.NotNull(readBack);
+        Assert.True(readBack!.Enrolled);
+        Assert.Equal(deviceId, readBack.DeviceId);
+        Assert.Equal("http://127.0.0.1:5050", readBack.ServerUrl);
+        Assert.True(readBack.RemoteConnected);
+        Assert.NotNull(readBack.LastHeartbeatUtc);
     }
 
     [Fact]

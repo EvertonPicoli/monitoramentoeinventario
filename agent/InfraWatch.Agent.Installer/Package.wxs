@@ -3,12 +3,18 @@
 
   <Package Name="InfraWatch Enterprise Agent"
            Manufacturer="InfraWatch Enterprise"
-           Version="1.0.0.0"
+           Version="1.0.1.0"
            UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
            Scope="perMachine">
 
     <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do InfraWatch Enterprise Agent já está instalada." />
     <MediaTemplate EmbedCab="yes" />
+
+    <!-- Fecha o aplicativo da bandeja graciosamente durante upgrades/desinstalação -->
+    <util:CloseApplication Id="CloseTrayApp"
+                           Target="InfraWatch.Agent.Tray.exe"
+                           CloseMessage="yes"
+                           RebootPrompt="no" />
 
     <!-- Propriedades para instalação silenciosa: msiexec /i InfraWatchAgent.msi /qn SERVER_URL="https://..." ENROLLMENT_TOKEN="..." -->
     <Property Id="SERVER_URL" Secure="yes" />
@@ -24,6 +30,10 @@
       <Directory Id="AppDataCompanyFolder" Name="InfraWatch">
         <Directory Id="AGENTDATAFOLDER" Name="Agent" />
       </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuCompanyFolder" Name="InfraWatch Enterprise" />
     </StandardDirectory>
 
     <!-- Diretório de dados protegido (SYSTEM + Administrators) -->
@@ -58,7 +68,7 @@
       </Component>
     </ComponentGroup>
 
-    <!-- Executável principal e registro do Windows Service -->
+    <!-- Executável principal, aplicativo da bandeja (System Tray) e registro do Windows Service -->
     <ComponentGroup Id="AgentServiceComponents" Directory="INSTALLFOLDER">
       <Component Id="InfraWatchAgentServiceComponent" Guid="{B2F8C4D1-6E39-4D82-A517-9C3E7F1A8B24}">
         <File Id="InfraWatchAgentExe"
@@ -89,16 +99,61 @@
                         Wait="yes" />
       </Component>
 
-      <!-- Demais arquivos publicados do agente (DLLs, deps, appsettings.json) -->
+      <!-- Aplicativo da Bandeja do Sistema (System Tray) e inicialização automática no login -->
+      <Component Id="InfraWatchAgentTrayComponent" Guid="{D8E3A5C2-4B71-4F90-91A4-2E6C8F3D5A19}">
+        <File Id="InfraWatchAgentTrayExe"
+              Source="$(var.AgentPublishDir)\InfraWatch.Agent.Tray.exe"
+              KeyPath="yes" />
+
+        <RegistryValue Root="HKLM"
+                       Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+                       Name="InfraWatchAgentTray"
+                       Type="string"
+                       Value="[INSTALLFOLDER]InfraWatch.Agent.Tray.exe" />
+      </Component>
+
+      <!-- Demais arquivos publicados do agente e do tray (DLLs, deps, appsettings.json) -->
       <Files Include="$(var.AgentPublishDir)\**">
         <Exclude Files="$(var.AgentPublishDir)\InfraWatch.Agent.exe" />
+        <Exclude Files="$(var.AgentPublishDir)\InfraWatch.Agent.Tray.exe" />
         <Exclude Files="$(var.AgentPublishDir)\*.pdb" />
       </Files>
     </ComponentGroup>
 
+    <!-- Atalho no Menu Iniciar (ProgramMenuFolder\InfraWatch Enterprise\InfraWatch Agent.lnk) -->
+    <ComponentGroup Id="AgentShortcutComponents" Directory="ProgramMenuCompanyFolder">
+      <Component Id="StartMenuTrayShortcutComponent" Guid="{F1C4E9A2-3B85-4D17-9E62-8A4C1F5B7D30}">
+        <Shortcut Id="StartMenuTrayShortcut"
+                  Name="InfraWatch Agent"
+                  Description="Painel de status e configuração do InfraWatch Enterprise Agent"
+                  Target="[INSTALLFOLDER]InfraWatch.Agent.Tray.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramMenuCompanyFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\InfraWatch\Agent"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Abre o aplicativo na bandeja do sistema imediatamente após concluir a instalação/upgrade -->
+    <CustomAction Id="LaunchTrayApp"
+                  FileRef="InfraWatchAgentTrayExe"
+                  ExeCommand=""
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LaunchTrayApp" After="InstallFinalize" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
     <Feature Id="MainFeature" Title="InfraWatch Enterprise Agent" Level="1">
       <ComponentGroupRef Id="AgentDataComponents" />
       <ComponentGroupRef Id="AgentServiceComponents" />
+      <ComponentGroupRef Id="AgentShortcutComponents" />
     </Feature>
 
   </Package>

@@ -1,0 +1,102 @@
+using System.Runtime.Versioning;
+using System.Text;
+
+[assembly: SupportedOSPlatform("windows")]
+
+namespace InfraWatch.Agent.Tray;
+
+internal static class Program
+{
+    private const string SingleInstanceMutexName = @"Local\InfraWatchAgentTray_SingleInstance";
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length > 0)
+        {
+            var helperExitCode = TryHandleElevatedHelperArgs(args);
+            if (helperExitCode.HasValue)
+            {
+                return helperExitCode.Value;
+            }
+        }
+
+        using var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+        if (!createdNew)
+        {
+            // Já existe uma instância do ícone na bandeja para esta sessão de usuário
+            return 0;
+        }
+
+        ApplicationConfiguration.Initialize();
+        Application.Run(new TrayApplicationContext());
+        return 0;
+    }
+
+    private static int? TryHandleElevatedHelperArgs(string[] args)
+    {
+        var restartService = false;
+        var enrollAndRestart = false;
+        string? serverUrl = null;
+        string? token = null;
+        string? resultFile = null;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i].ToLowerInvariant())
+            {
+                case "--restart-service":
+                    restartService = true;
+                    break;
+                case "--enroll-and-restart":
+                    enrollAndRestart = true;
+                    break;
+                case "--server" when i + 1 < args.Length:
+                    serverUrl = args[++i];
+                    break;
+                case "--token" when i + 1 < args.Length:
+                    token = args[++i];
+                    break;
+                case "--result-file" when i + 1 < args.Length:
+                    resultFile = args[++i];
+                    break;
+            }
+        }
+
+        if (!restartService && !enrollAndRestart)
+        {
+            return null;
+        }
+
+        AgentActionResult result;
+        if (enrollAndRestart)
+        {
+            if (string.IsNullOrWhiteSpace(serverUrl) || string.IsNullOrWhiteSpace(token))
+            {
+                result = new AgentActionResult(false, "Parâmetros --server e --token são obrigatórios.");
+            }
+            else
+            {
+                result = AgentActionRunner.ExecuteEnrollAndRestartDirectAsync(serverUrl, token).GetAwaiter().GetResult();
+            }
+        }
+        else
+        {
+            result = AgentActionRunner.RestartOrStartServiceDirect();
+        }
+
+        if (!string.IsNullOrWhiteSpace(resultFile))
+        {
+            try
+            {
+                File.WriteAllText(resultFile, result.Message, Encoding.UTF8);
+            }
+            catch
+            {
+                // Ignora erro ao gravar arquivo de resultado
+            }
+        }
+
+        return result.Success ? 0 : 1;
+    }
+}
