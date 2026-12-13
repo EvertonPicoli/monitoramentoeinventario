@@ -1,0 +1,375 @@
+using InfraWatch.Api.Data;
+using InfraWatch.Api.Domain.Entities;
+using InfraWatch.Api.Dtos;
+using InfraWatch.Api.Security;
+using InfraWatch.Api.Services;
+using InfraWatch.Contracts.Api;
+using InfraWatch.Contracts.Enums;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace InfraWatch.Api.Controllers;
+
+[ApiController]
+[Route("api/v1/devices")]
+[Authorize]
+public sealed class DevicesController(
+    InfraWatchDbContext db,
+    ITenantContext tenantContext,
+    DiagnosticAndHealthService diagnosticService,
+    AgentAuthService agentAuthService,
+    AuditService auditService) : ControllerBase
+{
+    [HttpGet]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> List(
+        [FromQuery] Guid? companyId,
+        [FromQuery] Guid? siteId,
+        [FromQuery] DeviceStatus? status,
+        [FromQuery] bool? isServer,
+        [FromQuery] string? search,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 200);
+
+        var query = db.Devices.AsQueryable();
+        if (companyId.HasValue) query = query.Where(d => d.CompanyId == companyId.Value);
+        if (siteId.HasValue) query = query.Where(d => d.SiteId == siteId.Value);
+        if (status.HasValue) query = query.Where(d => d.Status == status.Value);
+        if (isServer.HasValue) query = query.Where(d => d.IsServer == isServer.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(d =>
+                d.Hostname.ToLower().Contains(term) ||
+                (d.AssetTag != null && d.AssetTag.ToLower().Contains(term)) ||
+                (d.PrimaryIpAddress != null && d.PrimaryIpAddress.ToLower().Contains(term)) ||
+                (d.SerialNumber != null && d.SerialNumber.ToLower().Contains(term)));
+        }
+
+        var totalCount = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(d => d.LastSeenAtUtc)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(d => new
+            {
+                d.Id,
+                d.CompanyId,
+                d.SiteId,
+                d.DepartmentId,
+                d.Hostname,
+                d.Fqdn,
+                d.AssetTag,
+                d.OperatingSystem,
+                d.Manufacturer,
+                d.Model,
+                d.SerialNumber,
+                d.IsServer,
+                d.Status,
+                d.MonitoringProfile,
+                d.PrimaryIpAddress,
+                d.LoggedInUser,
+                d.AssignedUser,
+                d.PendingReboot,
+                d.LastCpuUsagePercent,
+                d.LastMemoryUsagePercent,
+                d.LastHighestDiskUsagePercent,
+                d.LastHealthScore,
+                d.LastComplianceScore,
+                d.LastSeenAtUtc,
+                OpenAlertsCount = db.AlertInstances.Count(a => a.DeviceId == d.Id && a.Status != AlertStatus.Resolved),
+                PendingChangesCount = db.InventoryChanges.Count(c =>
+                    c.DeviceId == d.Id &&
+                    (c.Status == HardwareChangeStatus.Detected ||
+                     c.Status == HardwareChangeStatus.AwaitingConfirmation ||
+                     c.Status == HardwareChangeStatus.AwaitingAnalysis ||
+                     c.Status == HardwareChangeStatus.Investigating))
+            })
+            .ToListAsync(ct);
+
+        return Ok(new PagedResult<object>
+        {
+            Items = items.Cast<object>().ToList(),
+            Page = page,
+            PageSize = pageSize,
+            TotalCount = totalCount
+        });
+    }
+
+    [HttpGet("{id:guid}")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetDetail(Guid id, CancellationToken ct)
+    {
+        var device = await db.Devices
+            .Include(d => d.Company)
+            .Include(d => d.Site)
+            .Include(d => d.Department)
+            .FirstOrDefaultAsync(d => d.Id == id, ct);
+
+        if (device is null) return NotFound();
+
+        var agent = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == id, ct);
+        var hasOfficial = await db.OfficialInventories.AnyAsync(o => o.DeviceId == id, ct);
+        var openAlerts = await db.AlertInstances.CountAsync(a => a.DeviceId == id && a.Status != AlertStatus.Resolved, ct);
+        var latestPosture = await db.SecurityPostureRecords
+            .Where(s => s.DeviceId == id)
+            .OrderByDescending(s => s.CollectedAtUtc)
+            .FirstOrDefaultAsync(ct);
+        var latestHealth = await db.HealthScoreRecords
+            .Where(h => h.DeviceId == id)
+            .OrderByDescending(h => h.CalculatedAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+        return Ok(new
+        {
+            Device = device,
+            Agent = agent,
+            HasOfficialInventory = hasOfficial,
+            OpenAlertsCount = openAlerts,
+            LatestSecurityPosture = latestPosture,
+            LatestHealth = latestHealth
+        });
+    }
+
+    [HttpPatch("{id:guid}")]
+    [RequirePermission(Security.Permissions.DevicesManage)]
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdateDeviceRequest request, CancellationToken ct)
+    {
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
+
+        if (request.SiteId.HasValue) device.SiteId = request.SiteId;
+        if (request.DepartmentId.HasValue) device.DepartmentId = request.DepartmentId;
+        if (request.DeviceGroupId.HasValue) device.DeviceGroupId = request.DeviceGroupId;
+        if (request.AssetTag is not null) device.AssetTag = request.AssetTag.Trim();
+        if (request.AssignedUser is not null) device.AssignedUser = request.AssignedUser.Trim();
+        if (request.MonitoringProfile.HasValue) device.MonitoringProfile = request.MonitoringProfile.Value;
+        if (request.Notes is not null) device.Notes = request.Notes.Trim();
+        if (request.RequestImmediateInventory.HasValue) device.RequestImmediateInventory = request.RequestImmediateInventory.Value;
+        if (request.RequestDiagnostics.HasValue) device.RequestDiagnostics = request.RequestDiagnostics.Value;
+
+        await db.SaveChangesAsync(ct);
+        await auditService.RecordAsync("DEVICE_UPDATED", nameof(Device), device.Id.ToString(), request, ct: ct);
+        return Ok(device);
+    }
+
+    [HttpPost("{id:guid}/revoke-agent")]
+    [RequirePermission(Security.Permissions.AgentsManage)]
+    public async Task<IActionResult> RevokeAgent(Guid id, [FromBody] AlertActionRequest? request, CancellationToken ct)
+    {
+        await agentAuthService.RevokeDeviceCredentialsAsync(id, request?.Note ?? "Revogação administrativa", ct);
+        return Ok(new { message = "Credenciais do agente revogadas com sucesso." });
+    }
+
+    [HttpGet("{id:guid}/sensors")]
+    [RequirePermission(Security.Permissions.SensorsRead)]
+    public async Task<IActionResult> GetSensors(Guid id, CancellationToken ct)
+    {
+        var sensors = await db.Sensors
+            .Where(s => s.DeviceId == id)
+            .OrderBy(s => s.Category)
+            .ThenBy(s => s.Name)
+            .ToListAsync(ct);
+        return Ok(sensors);
+    }
+
+    [HttpGet("{id:guid}/timeseries")]
+    [RequirePermission(Security.Permissions.SensorsRead)]
+    public async Task<IActionResult> GetTimeSeries(
+        Guid id,
+        [FromQuery] Guid? sensorId,
+        [FromQuery] string period = "24h",
+        CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (fromUtc, source) = period.ToLowerInvariant() switch
+        {
+            "15m" => (now.AddMinutes(-15), "raw"),
+            "1h" => (now.AddHours(-1), "raw"),
+            "6h" => (now.AddHours(-6), "raw"),
+            "24h" => (now.AddHours(-24), "5m"),
+            "7d" => (now.AddDays(-7), "5m"),
+            "30d" => (now.AddDays(-30), "1h"),
+            "90d" => (now.AddDays(-90), "1h"),
+            _ => (now.AddHours(-24), "raw")
+        };
+
+        var targetSensorId = sensorId ?? await db.Sensors
+            .Where(s => s.DeviceId == id)
+            .OrderByDescending(s => s.IsFavorite)
+            .Select(s => (Guid?)s.Id)
+            .FirstOrDefaultAsync(ct);
+
+        if (!targetSensorId.HasValue)
+            return Ok(Array.Empty<TimeSeriesPointDto>());
+
+        if (source is "5m" or "1h")
+        {
+            var aggs = await db.SensorAggregates
+                .Where(a => a.DeviceId == id && a.SensorId == targetSensorId.Value && a.Granularity == source && a.BucketStartUtc >= fromUtc)
+                .OrderBy(a => a.BucketStartUtc)
+                .Select(a => new TimeSeriesPointDto(a.BucketStartUtc, a.AvgValue, a.MinValue, a.MaxValue, a.SampleCount))
+                .ToListAsync(ct);
+
+            if (aggs.Count > 0)
+                return Ok(aggs);
+        }
+
+        // Fallback para leituras brutas quando agregados ainda não foram materializados
+        var raw = await db.SensorReadings
+            .Where(r => r.DeviceId == id && r.SensorId == targetSensorId.Value && r.CollectedAtUtc >= fromUtc && r.NumericValue != null)
+            .OrderBy(r => r.CollectedAtUtc)
+            .Take(2000)
+            .Select(r => new TimeSeriesPointDto(r.CollectedAtUtc, r.NumericValue, r.NumericValue, r.NumericValue, 1))
+            .ToListAsync(ct);
+
+        return Ok(raw);
+    }
+
+    [HttpGet("{id:guid}/events")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetEvents(Guid id, [FromQuery] int take = 100, CancellationToken ct = default)
+    {
+        var events = await db.DeviceEvents
+            .Where(e => e.DeviceId == id)
+            .OrderByDescending(e => e.OccurredAtUtc)
+            .Take(Math.Clamp(take, 1, 500))
+            .ToListAsync(ct);
+        return Ok(events);
+    }
+
+    [HttpGet("{id:guid}/security")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetSecurity(Guid id, CancellationToken ct)
+    {
+        var history = await db.SecurityPostureRecords
+            .Where(s => s.DeviceId == id)
+            .OrderByDescending(s => s.CollectedAtUtc)
+            .Take(10)
+            .ToListAsync(ct);
+        return Ok(new { Latest = history.FirstOrDefault(), History = history });
+    }
+
+    [HttpGet("{id:guid}/server-roles")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetServerRoles(Guid id, CancellationToken ct)
+    {
+        var roles = await db.ServerRoleRecords.Where(r => r.DeviceId == id).OrderBy(r => r.RoleName).ToListAsync(ct);
+        return Ok(roles);
+    }
+
+    [HttpGet("{id:guid}/backups")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetBackups(Guid id, CancellationToken ct)
+    {
+        var backups = await db.BackupJobRecords.Where(b => b.DeviceId == id).OrderByDescending(b => b.LastRunUtc).ToListAsync(ct);
+        return Ok(backups);
+    }
+
+    [HttpGet("{id:guid}/diagnostics")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetDiagnostics(Guid id, CancellationToken ct)
+    {
+        var findings = await db.DiagnosticFindings
+            .Where(f => f.DeviceId == id && f.IsActive)
+            .OrderByDescending(f => f.Severity)
+            .ThenByDescending(f => f.DetectedAtUtc)
+            .ToListAsync(ct);
+        return Ok(findings);
+    }
+
+    [HttpPost("{id:guid}/diagnostics/run")]
+    [RequirePermission(Security.Permissions.DevicesManage)]
+    public async Task<IActionResult> RunDiagnostics(Guid id, CancellationToken ct)
+    {
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
+        var (health, findings) = await diagnosticService.EvaluateDeviceAsync(device, ct);
+        return Ok(new { Health = health, Findings = findings });
+    }
+
+    [HttpGet("{id:guid}/health")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetHealth(Guid id, CancellationToken ct)
+    {
+        var history = await db.HealthScoreRecords
+            .Where(h => h.DeviceId == id)
+            .OrderByDescending(h => h.CalculatedAtUtc)
+            .Take(30)
+            .ToListAsync(ct);
+        return Ok(new { Latest = history.FirstOrDefault(), History = history });
+    }
+
+    [HttpGet("{id:guid}/maintenance")]
+    [RequirePermission(Security.Permissions.MaintenanceRead)]
+    public async Task<IActionResult> GetMaintenance(Guid id, CancellationToken ct)
+    {
+        var records = await db.MaintenanceRecords.Where(m => m.DeviceId == id).OrderByDescending(m => m.PerformedAtUtc).ToListAsync(ct);
+        var schedules = await db.MaintenanceSchedules.Where(s => s.DeviceId == id).OrderBy(s => s.NextDueAtUtc).ToListAsync(ct);
+        return Ok(new { Records = records, Schedules = schedules });
+    }
+
+    [HttpPost("{id:guid}/maintenance")]
+    [RequirePermission(Security.Permissions.MaintenanceManage)]
+    public async Task<IActionResult> AddMaintenance(Guid id, [FromBody] CreateMaintenanceRequest request, CancellationToken ct)
+    {
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
+
+        var rec = new MaintenanceRecord
+        {
+            TenantId = device.TenantId,
+            DeviceId = device.Id,
+            MaintenanceType = request.MaintenanceType.Trim(),
+            Title = request.Title.Trim(),
+            Description = request.Description?.Trim(),
+            PerformedBy = request.PerformedBy?.Trim() ?? tenantContext.UserName,
+            PerformedAtUtc = request.PerformedAtUtc ?? DateTimeOffset.UtcNow,
+            Cost = request.Cost,
+            TicketReference = request.TicketReference?.Trim(),
+            CreatedByUserId = tenantContext.UserId
+        };
+
+        db.MaintenanceRecords.Add(rec);
+        await db.SaveChangesAsync(ct);
+        await auditService.RecordAsync("MAINTENANCE_RECORDED", nameof(MaintenanceRecord), rec.Id.ToString(), new { device.Id, rec.Title }, ct: ct);
+        return Created(string.Empty, rec);
+    }
+
+    [HttpGet("{id:guid}/warranties")]
+    [RequirePermission(Security.Permissions.InventoryRead)]
+    public async Task<IActionResult> GetWarranties(Guid id, CancellationToken ct)
+    {
+        var warranties = await db.WarrantyRecords.Where(w => w.DeviceId == id).OrderByDescending(w => w.EndDateUtc).ToListAsync(ct);
+        return Ok(warranties);
+    }
+
+    [HttpPost("{id:guid}/warranties")]
+    [RequirePermission(Security.Permissions.InventoryManualManage)]
+    public async Task<IActionResult> AddWarranty(Guid id, [FromBody] CreateWarrantyRequest request, CancellationToken ct)
+    {
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Equipamento não encontrado.", StatusCodes.Status404NotFound);
+
+        var rec = new WarrantyRecord
+        {
+            TenantId = device.TenantId,
+            DeviceId = device.Id,
+            Provider = request.Provider.Trim(),
+            ContractNumber = request.ContractNumber?.Trim(),
+            InvoiceNumber = request.InvoiceNumber?.Trim(),
+            StartDateUtc = request.StartDateUtc,
+            EndDateUtc = request.EndDateUtc,
+            CoverageDetails = request.CoverageDetails?.Trim()
+        };
+
+        db.WarrantyRecords.Add(rec);
+        await db.SaveChangesAsync(ct);
+        return Created(string.Empty, rec);
+    }
+}

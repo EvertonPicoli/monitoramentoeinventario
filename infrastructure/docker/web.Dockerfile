@@ -12,10 +12,10 @@ ENV VITE_APP_TITLE=${VITE_APP_TITLE} \
     VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     VITE_SIGNALR_HUB_URL=${VITE_SIGNALR_HUB_URL}
 
-COPY src/frontend/package*.json ./
+COPY apps/web/package*.json ./
 RUN npm ci --no-audit --no-fund
 
-COPY src/frontend/ ./
+COPY apps/web/ ./
 RUN npm run build
 
 # --- Estágio Runtime (Nginx não-root na porta 8080) ---

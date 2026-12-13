@@ -1,0 +1,509 @@
+using System.Text.Json;
+using InfraWatch.Api.Data;
+using InfraWatch.Api.Domain.Entities;
+using InfraWatch.Api.Hubs;
+using InfraWatch.Api.Security;
+using InfraWatch.Api.Services;
+using InfraWatch.Contracts.Agent;
+using InfraWatch.Contracts.Enums;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace InfraWatch.Api.Controllers;
+
+[ApiController]
+[Route("api/v1/agents")]
+[EnableRateLimiting("AgentPolicy")]
+public sealed class AgentIngressController(
+    InfraWatchDbContext db,
+    AgentAuthService agentAuthService,
+    HardwareChangeDetectionService changeDetectionService,
+    AlertEngineService alertEngine,
+    IHubContext<TelemetryHub> hubContext) : ControllerBase
+{
+    private AuthenticatedAgentContext CurrentAgent =>
+        (AuthenticatedAgentContext)(HttpContext.Items[AgentAuthenticationFilter.AgentContextItemKey]
+            ?? throw new UnauthorizedAccessException("Agente não autenticado."));
+
+    [HttpPost("enroll")]
+    [AllowAnonymous]
+    [EnableRateLimiting("AuthPolicy")]
+    public async Task<ActionResult<AgentEnrollResponse>> Enroll([FromBody] AgentEnrollRequest request, CancellationToken ct)
+        => Ok(await agentAuthService.EnrollAsync(request, ct));
+
+    [HttpPost("heartbeat")]
+    [AgentAuth]
+    public async Task<ActionResult<AgentHeartbeatResponse>> Heartbeat([FromBody] AgentHeartbeatRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var wasOffline = device.Status == DeviceStatus.Offline;
+
+        device.LastSeenAtUtc = now;
+        device.UptimeSeconds = request.UptimeSeconds;
+        device.PrimaryIpAddress = request.PrimaryIpAddress ?? device.PrimaryIpAddress;
+        device.LoggedInUser = request.LoggedInUser;
+        device.PendingReboot = request.PendingReboot;
+        device.LastCpuUsagePercent = request.CpuUsagePercent ?? device.LastCpuUsagePercent;
+        device.LastMemoryUsagePercent = request.MemoryUsagePercent ?? device.LastMemoryUsagePercent;
+        device.LastHighestDiskUsagePercent = request.HighestDiskUsagePercent ?? device.LastHighestDiskUsagePercent;
+        if (device.Status == DeviceStatus.Offline)
+            device.Status = DeviceStatus.Online;
+
+        var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == device.Id, ct);
+        if (installation is not null)
+        {
+            installation.AgentVersion = string.IsNullOrWhiteSpace(request.AgentVersion) ? installation.AgentVersion : request.AgentVersion;
+            installation.OfflineQueueDepth = request.OfflineQueueDepth;
+            installation.LastSuccessfulSyncUtc = now;
+        }
+
+        db.DeviceHeartbeats.Add(new DeviceHeartbeat
+        {
+            TenantId = agent.TenantId,
+            DeviceId = device.Id,
+            ReceivedAtUtc = now,
+            AgentVersion = request.AgentVersion,
+            UptimeSeconds = request.UptimeSeconds,
+            PendingReboot = request.PendingReboot,
+            OfflineQueueDepth = request.OfflineQueueDepth,
+            CpuUsagePercent = request.CpuUsagePercent,
+            MemoryUsagePercent = request.MemoryUsagePercent,
+            HighestDiskUsagePercent = request.HighestDiskUsagePercent
+        });
+
+        var reqInventory = device.RequestImmediateInventory;
+        var reqDiagnostics = device.RequestDiagnostics;
+        device.RequestImmediateInventory = false;
+        device.RequestDiagnostics = false;
+
+        await db.SaveChangesAsync(ct);
+
+        if (wasOffline)
+            await alertEngine.ResolveDeviceOfflineAlertAsync(device, ct);
+
+        var config = await agentAuthService.BuildConfigurationAsync(device, ct);
+        var configChanged = !string.Equals(request.ConfigVersion, config.ConfigVersion, StringComparison.Ordinal);
+
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId))
+            .SendAsync("DeviceHeartbeat", new
+            {
+                device.Id,
+                device.Hostname,
+                device.Status,
+                device.LastCpuUsagePercent,
+                device.LastMemoryUsagePercent,
+                device.LastHighestDiskUsagePercent,
+                device.LastSeenAtUtc
+            }, ct);
+
+        return Ok(new AgentHeartbeatResponse
+        {
+            ServerTimeUtc = now,
+            ConfigurationChanged = configChanged,
+            LatestConfigVersion = config.ConfigVersion,
+            RequestImmediateInventory = reqInventory,
+            RequestDiagnostics = reqDiagnostics,
+            PendingUpdate = config.UpdateManifest is not null &&
+                            !string.Equals(config.UpdateManifest.Version, request.AgentVersion, StringComparison.OrdinalIgnoreCase)
+                ? config.UpdateManifest
+                : null
+        });
+    }
+
+    [HttpPost("telemetry")]
+    [AgentAuth]
+    public async Task<IActionResult> IngestTelemetry([FromBody] TelemetryBatchRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "telemetry", ct))
+            return Ok(new { accepted = true, deduplicated = true });
+
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var existingSensors = await db.Sensors
+            .Where(s => s.DeviceId == device.Id)
+            .ToDictionaryAsync(s => s.SensorKey, StringComparer.OrdinalIgnoreCase, ct);
+
+        foreach (var desc in request.Descriptors)
+        {
+            if (string.IsNullOrWhiteSpace(desc.SensorKey)) continue;
+            if (!existingSensors.TryGetValue(desc.SensorKey, out var sensor))
+            {
+                sensor = new Sensor
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    SensorKey = desc.SensorKey.Trim(),
+                    Name = desc.Name.Trim(),
+                    HardwarePath = desc.HardwarePath,
+                    Category = desc.Category,
+                    SensorType = desc.SensorType,
+                    Unit = desc.Unit,
+                    SourceProvider = desc.SourceProvider,
+                    MinExpectedValue = desc.MinExpectedValue,
+                    MaxExpectedValue = desc.MaxExpectedValue,
+                    MetadataJson = desc.Metadata is null ? null : JsonSerializer.Serialize(desc.Metadata)
+                };
+                db.Sensors.Add(sensor);
+                existingSensors[sensor.SensorKey] = sensor;
+            }
+            else
+            {
+                sensor.Name = desc.Name.Trim();
+                sensor.Unit = desc.Unit ?? sensor.Unit;
+                sensor.HardwarePath = desc.HardwarePath ?? sensor.HardwarePath;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var alertBatch = new List<(Sensor Sensor, double? Value)>();
+        foreach (var reading in request.Readings)
+        {
+            if (string.IsNullOrWhiteSpace(reading.SensorKey)) continue;
+            if (!existingSensors.TryGetValue(reading.SensorKey, out var sensor))
+            {
+                sensor = new Sensor
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    SensorKey = reading.SensorKey.Trim(),
+                    Name = reading.SensorKey.Trim(),
+                    Category = SensorCategory.Custom,
+                    SensorType = SensorType.Other
+                };
+                db.Sensors.Add(sensor);
+                await db.SaveChangesAsync(ct);
+                existingSensors[sensor.SensorKey] = sensor;
+            }
+
+            db.SensorReadings.Add(new SensorReading
+            {
+                TenantId = agent.TenantId,
+                DeviceId = device.Id,
+                SensorId = sensor.Id,
+                CollectedAtUtc = reading.CollectedAtUtc,
+                NumericValue = reading.NumericValue,
+                TextValue = reading.TextValue,
+                AvailabilityState = reading.AvailabilityState,
+                Quality = reading.Quality,
+                StatusMessage = reading.StatusMessage
+            });
+
+            if (!sensor.LastCollectedAtUtc.HasValue || reading.CollectedAtUtc >= sensor.LastCollectedAtUtc.Value)
+            {
+                sensor.LastNumericValue = reading.NumericValue;
+                sensor.LastTextValue = reading.TextValue;
+                sensor.LastAvailabilityState = reading.AvailabilityState;
+                sensor.LastQuality = reading.Quality;
+                sensor.LastCollectedAtUtc = reading.CollectedAtUtc;
+            }
+
+            alertBatch.Add((sensor, reading.NumericValue));
+        }
+
+        device.LastSeenAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        await alertEngine.EvaluateSensorReadingsAsync(device, alertBatch, ct);
+
+        await hubContext.Clients.Group(TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id))
+            .SendAsync("TelemetryBatchReceived", new
+            {
+                DeviceId = device.Id,
+                ReadingsCount = request.Readings.Count,
+                ReceivedAtUtc = DateTimeOffset.UtcNow
+            }, ct);
+
+        return Ok(new { accepted = true, readingsIngested = request.Readings.Count });
+    }
+
+    [HttpPost("inventory")]
+    [AgentAuth]
+    public async Task<IActionResult> IngestInventory([FromBody] InventorySnapshotRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.SnapshotId, "inventory", ct))
+            return Ok(new { accepted = true, deduplicated = true });
+
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        // Atualiza metadados do dispositivo
+        if (!string.IsNullOrWhiteSpace(request.Hostname)) device.Hostname = request.Hostname.Trim();
+        if (!string.IsNullOrWhiteSpace(request.DomainOrWorkgroup)) device.DomainOrWorkgroup = request.DomainOrWorkgroup.Trim();
+        if (!string.IsNullOrWhiteSpace(request.OperatingSystem)) device.OperatingSystem = request.OperatingSystem.Trim();
+        if (!string.IsNullOrWhiteSpace(request.OsVersion)) device.OsVersion = request.OsVersion;
+        if (!string.IsNullOrWhiteSpace(request.OsBuild)) device.OsBuild = request.OsBuild;
+        if (!string.IsNullOrWhiteSpace(request.Manufacturer)) device.Manufacturer = request.Manufacturer;
+        if (!string.IsNullOrWhiteSpace(request.Model)) device.Model = request.Model;
+        if (!string.IsNullOrWhiteSpace(request.SerialNumber)) device.SerialNumber = request.SerialNumber;
+        if (!string.IsNullOrWhiteSpace(request.BiosVersion)) device.BiosVersion = request.BiosVersion;
+        if (!string.IsNullOrWhiteSpace(request.PrimaryIpAddress)) device.PrimaryIpAddress = request.PrimaryIpAddress;
+        if (!string.IsNullOrWhiteSpace(request.PrimaryMacAddress)) device.PrimaryMacAddress = request.PrimaryMacAddress;
+        device.LastSeenAtUtc = DateTimeOffset.UtcNow;
+
+        // 1. Hardware Snapshot
+        var isPartial = string.Equals(request.CollectionReason, "partial", StringComparison.OrdinalIgnoreCase);
+        var hwSnapshot = new HardwareSnapshot
+        {
+            TenantId = agent.TenantId,
+            DeviceId = device.Id,
+            SnapshotId = request.SnapshotId,
+            CollectedAtUtc = request.CollectedAtUtc,
+            CollectionReason = request.CollectionReason,
+            IsPartial = isPartial,
+            ComponentCount = request.HardwareComponents.Count,
+            ContentHash = PasswordHasher.ComputeSha256Hex(JsonSerializer.Serialize(request.HardwareComponents))
+        };
+
+        foreach (var comp in request.HardwareComponents)
+        {
+            hwSnapshot.Items.Add(new HardwareSnapshotItem
+            {
+                TenantId = agent.TenantId,
+                DeviceId = device.Id,
+                Category = comp.Category,
+                ComponentKey = comp.ComponentKey,
+                Name = comp.Name,
+                Manufacturer = comp.Manufacturer,
+                Model = comp.Model,
+                SerialNumber = comp.SerialNumber,
+                NormalizedSerial = HardwareChangeDetectionService.NormalizeSerial(comp.SerialNumber),
+                PartNumber = comp.PartNumber,
+                SlotOrLocation = comp.SlotOrLocation,
+                FirmwareVersion = comp.FirmwareVersion,
+                CapacityBytes = comp.CapacityBytes,
+                SpeedMhz = comp.SpeedMhz,
+                InterfaceType = comp.InterfaceType,
+                Status = comp.Status,
+                AttributesJson = comp.Attributes is null ? null : JsonSerializer.Serialize(comp.Attributes)
+            });
+        }
+        db.HardwareSnapshots.Add(hwSnapshot);
+
+        // 2. Software Snapshot
+        if (request.SoftwareItems.Count > 0)
+        {
+            var swSnapshot = new SoftwareSnapshot
+            {
+                TenantId = agent.TenantId,
+                DeviceId = device.Id,
+                SnapshotId = request.SnapshotId,
+                CollectedAtUtc = request.CollectedAtUtc,
+                SoftwareCount = request.SoftwareItems.Count
+            };
+
+            foreach (var sw in request.SoftwareItems)
+            {
+                swSnapshot.Items.Add(new SoftwareInventoryItem
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    Name = sw.Name,
+                    Version = sw.Version,
+                    Publisher = sw.Publisher,
+                    InstalledAtUtc = sw.InstalledAtUtc,
+                    InstallLocation = sw.InstallLocation,
+                    Architecture = sw.Architecture,
+                    EstimatedSizeKb = sw.EstimatedSizeKb,
+                    IsSystemComponent = sw.IsSystemComponent
+                });
+            }
+            db.SoftwareSnapshots.Add(swSnapshot);
+        }
+
+        // 3. Postura de Segurança
+        SecurityPostureRecord? postureRecord = null;
+        if (request.SecurityPosture is not null)
+        {
+            var sp = request.SecurityPosture;
+            postureRecord = new SecurityPostureRecord
+            {
+                TenantId = agent.TenantId,
+                DeviceId = device.Id,
+                CollectedAtUtc = sp.CollectedAtUtc,
+                BitLockerEnabled = sp.BitLockerEnabled,
+                BitLockerProtectionStatus = sp.BitLockerProtectionStatus,
+                AntivirusEnabled = sp.AntivirusEnabled,
+                AntivirusProduct = sp.AntivirusProduct,
+                AntivirusUpToDate = sp.AntivirusUpToDate,
+                FirewallDomainEnabled = sp.FirewallDomainEnabled,
+                FirewallPrivateEnabled = sp.FirewallPrivateEnabled,
+                FirewallPublicEnabled = sp.FirewallPublicEnabled,
+                SecureBootEnabled = sp.SecureBootEnabled,
+                TpmPresent = sp.TpmPresent,
+                TpmVersion = sp.TpmVersion,
+                UacEnabled = sp.UacEnabled,
+                RdpEnabled = sp.RdpEnabled,
+                PendingWindowsUpdatesCount = sp.PendingWindowsUpdatesCount,
+                LastWindowsUpdateUtc = sp.LastWindowsUpdateUtc,
+                LocalAdministratorsCount = sp.LocalAdministratorsCount,
+                AdditionalChecksJson = sp.AdditionalChecks is null ? null : JsonSerializer.Serialize(sp.AdditionalChecks)
+            };
+            db.SecurityPostureRecords.Add(postureRecord);
+        }
+
+        // 4. Papéis de Servidor
+        if (request.ServerRoles.Count > 0)
+        {
+            var existingRoles = await db.ServerRoleRecords.Where(r => r.DeviceId == device.Id).ToListAsync(ct);
+            db.ServerRoleRecords.RemoveRange(existingRoles);
+            foreach (var role in request.ServerRoles)
+            {
+                db.ServerRoleRecords.Add(new ServerRoleRecord
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    RoleName = role.RoleName,
+                    DisplayName = role.DisplayName,
+                    IsInstalled = role.IsInstalled,
+                    Status = role.Status,
+                    HealthSummary = role.HealthSummary,
+                    CheckedAtUtc = role.CheckedAtUtc,
+                    MetricsJson = role.Metrics is null ? null : JsonSerializer.Serialize(role.Metrics)
+                });
+            }
+        }
+
+        // 5. Backups
+        var backupRecords = new List<BackupJobRecord>();
+        if (request.BackupJobs.Count > 0)
+        {
+            var existingBackups = await db.BackupJobRecords.Where(b => b.DeviceId == device.Id).ToListAsync(ct);
+            db.BackupJobRecords.RemoveRange(existingBackups);
+            foreach (var job in request.BackupJobs)
+            {
+                var rec = new BackupJobRecord
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    Provider = job.Provider,
+                    JobName = job.JobName,
+                    Status = job.Status,
+                    LastRunUtc = job.LastRunUtc,
+                    LastSuccessUtc = job.LastSuccessUtc,
+                    NextRunUtc = job.NextRunUtc,
+                    BackupSizeBytes = job.BackupSizeBytes,
+                    DurationSeconds = job.DurationSeconds,
+                    Message = job.Message
+                };
+                backupRecords.Add(rec);
+                db.BackupJobRecords.Add(rec);
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        // Detecção de alterações contra o OfficialInventory
+        var detectedChange = await changeDetectionService.DetectChangesAsync(device, hwSnapshot, request.HardwareComponents, ct);
+        await alertEngine.EvaluateSecurityAndBackupAsync(device, postureRecord, backupRecords, ct);
+
+        return Ok(new
+        {
+            accepted = true,
+            hardwareSnapshotId = hwSnapshot.Id,
+            hardwareChangeDetected = detectedChange is not null,
+            changeId = detectedChange?.Id
+        });
+    }
+
+    [HttpPost("events")]
+    [AgentAuth]
+    public async Task<IActionResult> IngestEvents([FromBody] EventsBatchRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "events", ct))
+            return Ok(new { accepted = true, deduplicated = true });
+
+        foreach (var ev in request.Events)
+        {
+            db.DeviceEvents.Add(new DeviceEvent
+            {
+                TenantId = agent.TenantId,
+                DeviceId = agent.DeviceId,
+                Source = ev.Source,
+                Channel = ev.Channel,
+                EventCode = ev.EventCode,
+                Severity = ev.Severity,
+                Category = ev.Category,
+                Title = ev.Title,
+                Message = ev.Message,
+                OccurredAtUtc = ev.OccurredAtUtc,
+                MetadataJson = ev.Metadata is null ? null : JsonSerializer.Serialize(ev.Metadata)
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { accepted = true, eventsIngested = request.Events.Count });
+    }
+
+    [HttpGet("configuration")]
+    [AgentAuth]
+    public async Task<ActionResult<AgentConfigurationResponse>> GetConfiguration(CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        return Ok(await agentAuthService.BuildConfigurationAsync(device, ct));
+    }
+
+    [HttpPost("diagnostics")]
+    [AgentAuth]
+    public async Task<IActionResult> ReportDiagnostics([FromBody] AgentDiagnosticsRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == agent.DeviceId, ct);
+        if (installation is null)
+        {
+            installation = new AgentInstallation
+            {
+                TenantId = agent.TenantId,
+                DeviceId = agent.DeviceId
+            };
+            db.AgentInstallations.Add(installation);
+        }
+
+        installation.AgentVersion = request.AgentVersion;
+        installation.AgentUptimeSeconds = request.AgentUptimeSeconds;
+        installation.ProcessCpuPercent = request.ProcessCpuPercent;
+        installation.ProcessMemoryMb = request.ProcessMemoryMb;
+        installation.OfflineQueueDepth = request.PendingTelemetryItems + request.PendingEventItems + request.PendingInventorySnapshots;
+        installation.OfflineDatabaseSizeKb = request.OfflineDatabaseSizeKb;
+        installation.ConsecutiveSyncFailures = request.ConsecutiveSyncFailures;
+        installation.LastSuccessfulSyncUtc = request.LastSuccessfulSyncUtc;
+        installation.LastDiagnosticsAtUtc = request.CollectedAtUtc;
+        installation.CollectorHealthJson = request.CollectorHealth is null ? null : JsonSerializer.Serialize(request.CollectorHealth);
+        installation.RecentErrorsJson = request.RecentErrors.Count == 0 ? null : JsonSerializer.Serialize(request.RecentErrors);
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { accepted = true });
+    }
+
+    [HttpPost("update-status")]
+    [AgentAuth]
+    public async Task<IActionResult> ReportUpdateStatus([FromBody] AgentUpdateStatusRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == agent.DeviceId, ct);
+        if (installation is not null)
+        {
+            installation.AgentVersion = request.CurrentVersion;
+            installation.TargetUpdateVersion = request.TargetVersion;
+            installation.UpdateStatus = request.Status;
+            installation.UpdateMessage = request.Message;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return Ok(new { accepted = true });
+    }
+}

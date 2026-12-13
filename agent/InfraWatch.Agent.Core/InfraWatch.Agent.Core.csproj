@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>InfraWatch.Agent.Core</RootNamespace>
+    <AssemblyName>InfraWatch.Agent.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\shared\contracts\InfraWatch.Contracts\InfraWatch.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

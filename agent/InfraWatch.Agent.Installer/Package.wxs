@@ -1,0 +1,101 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="InfraWatch Enterprise Agent"
+           Manufacturer="InfraWatch Enterprise"
+           Version="1.0.0.0"
+           UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
+           Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do InfraWatch Enterprise Agent já está instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Propriedades para instalação silenciosa: msiexec /i InfraWatchAgent.msi /qn SERVER_URL="https://..." ENROLLMENT_TOKEN="..." -->
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="ENROLLMENT_TOKEN" Secure="yes" Hidden="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="CompanyFolder" Name="InfraWatch">
+        <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="AppDataCompanyFolder" Name="InfraWatch">
+        <Directory Id="AGENTDATAFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Diretório de dados protegido (SYSTEM + Administrators) -->
+    <ComponentGroup Id="AgentDataComponents" Directory="AGENTDATAFOLDER">
+      <Component Id="AgentDataFolderComponent" Guid="{7A3D1F22-9E45-4A12-8C61-3B9D5E0F4A11}">
+        <CreateFolder>
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+          <util:PermissionEx User="LocalSystem" GenericAll="yes" />
+        </CreateFolder>
+      </Component>
+    </ComponentGroup>
+
+    <!-- Executável principal e registro do Windows Service -->
+    <ComponentGroup Id="AgentServiceComponents" Directory="INSTALLFOLDER">
+      <Component Id="InfraWatchAgentServiceComponent" Guid="{B2F8C4D1-6E39-4D82-A517-9C3E7F1A8B24}">
+        <File Id="InfraWatchAgentExe"
+              Source="$(var.AgentPublishDir)\InfraWatch.Agent.exe"
+              KeyPath="yes" />
+
+        <ServiceInstall Id="InfraWatchServiceInstall"
+                        Name="InfraWatch Agent"
+                        DisplayName="InfraWatch Enterprise Agent"
+                        Description="Agente nativo de monitoramento de hardware, inventário, eventos e segurança do InfraWatch Enterprise."
+                        Type="ownProcess"
+                        Start="auto"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              ResetPeriodInDays="1"
+                              RestartServiceDelayInSeconds="30" />
+        </ServiceInstall>
+
+        <ServiceControl Id="InfraWatchServiceControl"
+                        Name="InfraWatch Agent"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
+      <!-- Demais arquivos publicados do agente (DLLs, deps, appsettings.json) -->
+      <Files Include="$(var.AgentPublishDir)\**">
+        <Exclude Files="$(var.AgentPublishDir)\InfraWatch.Agent.exe" />
+        <Exclude Files="$(var.AgentPublishDir)\*.pdb" />
+      </Files>
+    </ComponentGroup>
+
+    <!-- Grava bootstrap.pending.json apenas quando ENROLLMENT_TOKEN é informado na instalação.
+         O agente consome uma única vez na primeira inicialização e deleta o arquivo imediatamente. -->
+    <SetProperty Id="WriteBootstrapFile"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;@{serverUrl='[SERVER_URL]';enrollmentToken='[ENROLLMENT_TOKEN]'}|ConvertTo-Json -Compress|Out-File '[AGENTDATAFOLDER]bootstrap.pending.json' -Enc utf8&quot;"
+                 Before="WriteBootstrapFile"
+                 Sequence="execute" />
+
+    <CustomAction Id="WriteBootstrapFile"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="WriteBootstrapFile" Before="StartServices" Condition="NOT Installed AND ENROLLMENT_TOKEN" />
+    </InstallExecuteSequence>
+
+    <Feature Id="MainFeature" Title="InfraWatch Enterprise Agent" Level="1">
+      <ComponentGroupRef Id="AgentDataComponents" />
+      <ComponentGroupRef Id="AgentServiceComponents" />
+    </Feature>
+
+  </Package>
+</Wix>

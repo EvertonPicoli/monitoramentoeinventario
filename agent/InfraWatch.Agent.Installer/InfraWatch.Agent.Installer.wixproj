@@ -1,0 +1,15 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <PropertyGroup>
+    <OutputName>InfraWatchAgent</OutputName>
+    <OutputType>Package</OutputType>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <AgentPublishDir Condition="'$(AgentPublishDir)' == ''">..\InfraWatch.Agent\bin\$(Configuration)\net8.0-windows\win-x64\publish</AgentPublishDir>
+    <DefineConstants>AgentPublishDir=$(AgentPublishDir)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+</Project>

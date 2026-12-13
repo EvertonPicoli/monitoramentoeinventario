@@ -2,7 +2,7 @@
 # InfraWatch Enterprise — API Dockerfile (Multi-Stage .NET 8)
 # =============================================================================
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
-ARG API_PROJECT=src/backend/InfraWatch.Api/InfraWatch.Api.csproj
+ARG API_PROJECT=services/api/InfraWatch.Api/InfraWatch.Api.csproj
 WORKDIR /src
 
 # Copia código backend para restore e publish determinísticos

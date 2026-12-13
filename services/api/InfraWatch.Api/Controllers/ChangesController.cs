@@ -1,0 +1,86 @@
+using InfraWatch.Api.Data;
+using InfraWatch.Api.Dtos;
+using InfraWatch.Api.Security;
+using InfraWatch.Api.Services;
+using InfraWatch.Contracts.Enums;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace InfraWatch.Api.Controllers;
+
+[ApiController]
+[Route("api/v1/changes")]
+[Authorize]
+public sealed class ChangesController(InfraWatchDbContext db, InventoryApprovalService approvalService) : ControllerBase
+{
+    [HttpGet]
+    [RequirePermission(Security.Permissions.ChangesRead)]
+    public async Task<IActionResult> List(
+        [FromQuery] Guid? deviceId,
+        [FromQuery] HardwareChangeStatus? status,
+        [FromQuery] int take = 100,
+        CancellationToken ct = default)
+    {
+        var query = db.InventoryChanges
+            .Include(c => c.Device)
+            .Include(c => c.Items)
+            .AsQueryable();
+
+        if (deviceId.HasValue) query = query.Where(c => c.DeviceId == deviceId.Value);
+        if (status.HasValue) query = query.Where(c => c.Status == status.Value);
+
+        var list = await query
+            .OrderByDescending(c => c.DetectedAtUtc)
+            .Take(Math.Clamp(take, 1, 500))
+            .Select(c => new
+            {
+                c.Id,
+                c.DeviceId,
+                DeviceHostname = c.Device != null ? c.Device.Hostname : null,
+                c.Status,
+                c.Reason,
+                c.Summary,
+                c.ConfidenceScore,
+                c.ConfirmationCount,
+                c.RequiredConfirmations,
+                c.DetectedAtUtc,
+                c.LastObservedAtUtc,
+                c.ResponsiblePerson,
+                c.Justification,
+                c.ReviewedByName,
+                c.ReviewedAtUtc,
+                c.Version,
+                Items = c.Items.Select(i => new
+                {
+                    i.Id,
+                    i.Category,
+                    i.ChangeType,
+                    i.ComponentKey,
+                    i.ComponentName,
+                    i.Description,
+                    i.ConfidenceScore,
+                    i.PreviousValueJson,
+                    i.NewValueJson
+                }).ToList()
+            })
+            .ToListAsync(ct);
+
+        return Ok(list);
+    }
+
+    [HttpPost("{id:guid}/approve")]
+    [RequirePermission(Security.Permissions.ChangesApprove)]
+    public async Task<IActionResult> Approve(Guid id, [FromBody] ChangeDecisionRequest request, CancellationToken ct)
+        => Ok(await approvalService.ApproveChangeAsync(id, request, ct));
+
+    [HttpPost("{id:guid}/contest")]
+    [RequirePermission(Security.Permissions.ChangesApprove)]
+    public async Task<IActionResult> Contest(Guid id, [FromBody] ChangeDecisionRequest request, CancellationToken ct)
+        => Ok(await approvalService.ContestChangeAsync(id, request, ct));
+
+    [HttpPost("{id:guid}/investigate")]
+    [RequirePermission(Security.Permissions.ChangesRead)]
+    public async Task<IActionResult> Investigate(Guid id, [FromBody] InvestigateChangeRequest request, CancellationToken ct)
+        => Ok(await approvalService.MarkInvestigatingAsync(id, request, ct));
+}

@@ -2,7 +2,7 @@
 # InfraWatch Enterprise — Background Worker Dockerfile (Multi-Stage .NET 8)
 # =============================================================================
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
-ARG WORKER_PROJECT=src/backend/InfraWatch.Worker/InfraWatch.Worker.csproj
+ARG WORKER_PROJECT=services/worker/InfraWatch.Worker/InfraWatch.Worker.csproj
 WORKDIR /src
 
 COPY src/backend/ ./src/backend/
