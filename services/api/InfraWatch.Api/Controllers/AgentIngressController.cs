@@ -191,29 +191,45 @@ public sealed class AgentIngressController(
                 existingSensors[sensor.SensorKey] = sensor;
             }
 
+            var numericValue = reading.NumericValue;
+            var availabilityState = reading.AvailabilityState;
+            var quality = reading.Quality;
+            var statusMessage = reading.StatusMessage;
+
+            // Filtra valores sentinela de hardware (ex.: 255°C / 0xFF em sensores NVAPI ou pinos Super I/O desconectados)
+            if (sensor.SensorType == SensorType.Temperature &&
+                numericValue.HasValue &&
+                (numericValue.Value <= -40d || numericValue.Value >= 150d))
+            {
+                numericValue = null;
+                availabilityState = SensorAvailabilityState.InvalidReading;
+                quality = SensorQuality.Bad;
+                statusMessage = $"Leitura térmica fora da faixa física plausível ({reading.NumericValue:F1} °C).";
+            }
+
             db.SensorReadings.Add(new SensorReading
             {
                 TenantId = agent.TenantId,
                 DeviceId = device.Id,
                 SensorId = sensor.Id,
                 CollectedAtUtc = reading.CollectedAtUtc,
-                NumericValue = reading.NumericValue,
+                NumericValue = numericValue,
                 TextValue = reading.TextValue,
-                AvailabilityState = reading.AvailabilityState,
-                Quality = reading.Quality,
-                StatusMessage = reading.StatusMessage
+                AvailabilityState = availabilityState,
+                Quality = quality,
+                StatusMessage = statusMessage
             });
 
             if (!sensor.LastCollectedAtUtc.HasValue || reading.CollectedAtUtc >= sensor.LastCollectedAtUtc.Value)
             {
-                sensor.LastNumericValue = reading.NumericValue;
+                sensor.LastNumericValue = numericValue;
                 sensor.LastTextValue = reading.TextValue;
-                sensor.LastAvailabilityState = reading.AvailabilityState;
-                sensor.LastQuality = reading.Quality;
+                sensor.LastAvailabilityState = availabilityState;
+                sensor.LastQuality = quality;
                 sensor.LastCollectedAtUtc = reading.CollectedAtUtc;
             }
 
-            alertBatch.Add((sensor, reading.NumericValue));
+            alertBatch.Add((sensor, numericValue));
         }
 
         var storagePercentValues = existingSensors.Values

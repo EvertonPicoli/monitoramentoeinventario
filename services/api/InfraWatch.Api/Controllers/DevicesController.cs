@@ -102,7 +102,9 @@ public sealed class DevicesController(
                     .Where(s => s.DeviceId == d.Id &&
                                 s.SensorType == SensorType.Temperature &&
                                 s.LastAvailabilityState == SensorAvailabilityState.Available &&
-                                s.LastNumericValue != null)
+                                s.LastNumericValue != null &&
+                                s.LastNumericValue > -40 &&
+                                s.LastNumericValue < 150)
                     .Max(s => s.LastNumericValue),
                 d.LastHealthScore,
                 d.LastComplianceScore,
