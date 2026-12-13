@@ -135,7 +135,7 @@ public sealed class HttpAgentTransport : IAgentTransport
         AgentIdentity identity,
         CancellationToken cancellationToken)
     {
-        var uri = BuildEndpointUri(relativeEndpoint);
+        var uri = BuildEndpointUri(relativeEndpoint, identity);
 
         return await ExecuteWithRetryAsync(async ct =>
         {
@@ -160,7 +160,7 @@ public sealed class HttpAgentTransport : IAgentTransport
         bool useGzip,
         CancellationToken cancellationToken)
     {
-        var uri = BuildEndpointUri(relativeEndpoint);
+        var uri = BuildEndpointUri(relativeEndpoint, identity);
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
 
         return await ExecuteWithRetryAsync(async ct =>
@@ -187,7 +187,7 @@ public sealed class HttpAgentTransport : IAgentTransport
         bool useGzip,
         CancellationToken cancellationToken)
     {
-        var uri = BuildEndpointUri(relativeEndpoint);
+        var uri = BuildEndpointUri(relativeEndpoint, identity);
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
 
         await ExecuteWithRetryAsync(async ct =>
@@ -239,19 +239,20 @@ public sealed class HttpAgentTransport : IAgentTransport
         }
     }
 
-    private Uri BuildEndpointUri(string relativeEndpoint)
+    private Uri BuildEndpointUri(string relativeEndpoint, AgentIdentity? identity = null)
     {
-        var baseUri = ResolveBaseUri();
+        var baseUri = ResolveBaseUri(identity?.ServerUrl);
         var apiPrefix = _options.ApiBasePath.Trim('/');
         var path = $"/{apiPrefix}/{relativeEndpoint.TrimStart('/')}";
         return new Uri(baseUri, path);
     }
 
-    private Uri ResolveBaseUri()
+    private Uri ResolveBaseUri(string? serverUrlOverride = null)
     {
-        if (!Uri.TryCreate(_options.ServerUrl, UriKind.Absolute, out var uri))
+        var targetUrl = !string.IsNullOrWhiteSpace(serverUrlOverride) ? serverUrlOverride : _options.ServerUrl;
+        if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri))
         {
-            throw new InvalidOperationException($"ServerUrl inválida: '{_options.ServerUrl}'.");
+            throw new InvalidOperationException($"ServerUrl inválida: '{targetUrl}'.");
         }
 
         if (!_options.AllowInsecureTlsForLocalDev &&
