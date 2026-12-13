@@ -34,6 +34,7 @@ public static class Permissions
     public const string AuditRead = "audit.read";
     public const string SettingsManage = "settings.manage";
     public const string AgentsManage = "agents.manage";
+    public const string RemoteConnect = "remote.connect";
 
     public static readonly IReadOnlyList<(string Code, string Name, string Category)> All = new[]
     {
@@ -57,6 +58,7 @@ public static class Permissions
         (UsersManage, "Gerenciar Usuários e Perfis", "Administração"),
         (AuditRead, "Consultar Logs de Auditoria", "Auditoria"),
         (SettingsManage, "Configurar Plataforma e Canais de Notificação", "Administração"),
-        (AgentsManage, "Gerenciar Versões e Credenciais de Agentes", "Agentes")
+        (AgentsManage, "Gerenciar Versões e Credenciais de Agentes", "Agentes"),
+        (RemoteConnect, "Acesso Remoto Gráfico a Equipamentos", "Acesso Remoto")
     };
 }

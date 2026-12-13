@@ -792,3 +792,93 @@ export interface PlatformSettings {
   hardwareChangeConfirmationsRequired: number;
   allowSelfEnrollment: boolean;
 }
+
+// ============================================================================
+// Acesso Remoto Gráfico (alinhado a RemoteAccessContracts.cs)
+// ============================================================================
+
+export type RemoteSessionStatus = 'Pending' | 'Active' | 'Ended' | 'Failed' | 'Rejected';
+
+export type RemoteInputType =
+  | 'MouseMove'
+  | 'MouseDown'
+  | 'MouseUp'
+  | 'MouseWheel'
+  | 'KeyDown'
+  | 'KeyUp'
+  | 'SpecialKey';
+
+export type RemoteMouseButton = 'Left' | 'Right' | 'Middle';
+
+export interface RemoteStreamSettings {
+  quality: number;
+  maxFps: number;
+  scalePercent: number;
+  monitorIndex: number;
+}
+
+export interface RemoteMonitorInfo {
+  index: number;
+  deviceName: string;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
+export interface RemoteFrame {
+  sessionId: string;
+  width: number;
+  height: number;
+  monitorIndex: number;
+  format: string;
+  quality: number;
+  imageBase64: string;
+  timestampUtc: string;
+  sequenceNumber: number;
+}
+
+export interface RemoteInputEvent {
+  sessionId: string;
+  inputType: RemoteInputType;
+  normalizedX?: number;
+  normalizedY?: number;
+  button?: RemoteMouseButton;
+  wheelDelta?: number;
+  virtualKeyCode?: number;
+  key?: string | null;
+  ctrl?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+  meta?: boolean;
+}
+
+export interface RemoteSessionStartResult {
+  sessionId: string;
+  deviceId: string;
+  deviceHostname: string;
+  status: RemoteSessionStatus;
+  startedAtUtc: string;
+  message?: string | null;
+}
+
+export interface RemoteSessionSummary {
+  id: string;
+  deviceId: string;
+  deviceHostname: string;
+  initiatedByUserId: string;
+  initiatedByUserName: string;
+  status: RemoteSessionStatus;
+  startedAtUtc: string;
+  endedAtUtc?: string | null;
+  clientIpAddress?: string | null;
+  endReason?: string | null;
+  framesRelayed: number;
+  inputEventsRelayed: number;
+}
+
+export interface RemoteDeviceAvailability {
+  deviceId: string;
+  isRemoteOnline: boolean;
+  connectedAtUtc?: string | null;
+  activeSessionsCount: number;
+}

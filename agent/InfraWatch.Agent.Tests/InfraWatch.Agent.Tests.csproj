@@ -19,6 +19,7 @@
     <ProjectReference Include="..\InfraWatch.Agent.Collectors\InfraWatch.Agent.Collectors.csproj" />
     <ProjectReference Include="..\InfraWatch.Agent.Storage\InfraWatch.Agent.Storage.csproj" />
     <ProjectReference Include="..\InfraWatch.Agent.Transport\InfraWatch.Agent.Transport.csproj" />
+    <ProjectReference Include="..\InfraWatch.Agent.Remote\InfraWatch.Agent.Remote.csproj" />
   </ItemGroup>
 
 </Project>

@@ -86,6 +86,9 @@ public sealed class InfraWatchDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
 
+    // Acesso Remoto Gráfico
+    public DbSet<RemoteSession> RemoteSessions => Set<RemoteSession>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -143,6 +146,7 @@ public sealed class InfraWatchDbContext : DbContext
         modelBuilder.Entity<AuditLog>().HasIndex(x => new { x.TenantId, x.OccurredAtUtc });
         modelBuilder.Entity<SystemSetting>().HasIndex(x => new { x.TenantId, x.Key }).IsUnique();
         modelBuilder.Entity<AgentVersion>().HasIndex(x => x.Version).IsUnique();
+        modelBuilder.Entity<RemoteSession>().HasIndex(x => new { x.TenantId, x.DeviceId, x.StartedAtUtc });
 
         // Global Query Filters para isolamento rigoroso de Multi-Tenancy
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())

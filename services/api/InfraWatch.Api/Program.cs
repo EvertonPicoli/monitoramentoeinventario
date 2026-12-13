@@ -24,7 +24,10 @@ builder.Services.AddControllers()
         opts.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
     });
 
-builder.Services.AddSignalR()
+builder.Services.AddSignalR(opt =>
+    {
+        opt.MaximumReceiveMessageSize = 10 * 1024 * 1024;
+    })
     .AddJsonProtocol(opts =>
     {
         opts.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
@@ -68,7 +71,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             {
                 var accessToken = ctx.Request.Query["access_token"];
                 var path = ctx.HttpContext.Request.Path;
-                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/telemetry"))
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs"))
                 {
                     ctx.Token = accessToken;
                 }
@@ -191,6 +194,7 @@ app.UseAuthorization();
 
 app.MapControllers();
 app.MapHub<TelemetryHub>("/hubs/telemetry");
+app.MapHub<RemoteAccessHub>("/hubs/remote");
 
 // Health checks obrigatórios
 app.MapGet("/health/live", () => Results.Ok(new { status = "Live", timestampUtc = DateTimeOffset.UtcNow }))

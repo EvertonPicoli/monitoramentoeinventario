@@ -41,6 +41,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "integration", "integration"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "InfraWatch.IntegrationTests", "tests\integration\InfraWatch.IntegrationTests\InfraWatch.IntegrationTests.csproj", "{E7A65381-FAEB-4E4D-A708-8E4577BA4628}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "InfraWatch.Agent.Remote", "agent\InfraWatch.Agent.Remote\InfraWatch.Agent.Remote.csproj", "{7D51AECC-D33A-437B-9739-DDD9730EF95D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -94,6 +96,10 @@ Global
 		{E7A65381-FAEB-4E4D-A708-8E4577BA4628}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E7A65381-FAEB-4E4D-A708-8E4577BA4628}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E7A65381-FAEB-4E4D-A708-8E4577BA4628}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7D51AECC-D33A-437B-9739-DDD9730EF95D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7D51AECC-D33A-437B-9739-DDD9730EF95D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7D51AECC-D33A-437B-9739-DDD9730EF95D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7D51AECC-D33A-437B-9739-DDD9730EF95D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{48C30FC4-684A-4AC9-A58B-0B4044592C29} = {DDA1BEB7-BE2C-4F25-AFF1-971BC49564C0}
@@ -111,5 +117,6 @@ Global
 		{116228DA-B6AE-4603-B9FB-B9826BA8F9B9} = {4759864A-F822-473A-87C4-A1DA0A360B6D}
 		{417FDF06-A274-45DC-BBD2-2D9814EED948} = {D91185B6-0830-45E6-9EB0-2F551BC409DF}
 		{E7A65381-FAEB-4E4D-A708-8E4577BA4628} = {417FDF06-A274-45DC-BBD2-2D9814EED948}
+		{7D51AECC-D33A-437B-9739-DDD9730EF95D} = {4759864A-F822-473A-87C4-A1DA0A360B6D}
 	EndGlobalSection
 EndGlobal

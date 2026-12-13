@@ -16,6 +16,7 @@ public static class DbInitializer
         using (tenantContext.BeginBypassScope())
         {
             await db.Database.EnsureCreatedAsync(ct);
+            await EnsureRemoteSessionsTableIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
@@ -52,7 +53,7 @@ public static class DbInitializer
                     Permissions.InventoryRead, Permissions.InventoryApprove, Permissions.InventoryManualManage,
                     Permissions.ChangesRead, Permissions.ChangesApprove, Permissions.AlertsRead, Permissions.AlertsManage,
                     Permissions.MaintenanceRead, Permissions.MaintenanceManage, Permissions.ReportsExport,
-                    Permissions.AuditRead, Permissions.AgentsManage
+                    Permissions.AuditRead, Permissions.AgentsManage, Permissions.RemoteConnect
                 }),
 
             (RoleCodes.Technician, "Técnico", "Monitoramento, diagnósticos, alertas, manutenções e investigação de alterações.",
@@ -61,7 +62,8 @@ public static class DbInitializer
                     Permissions.DashboardView, Permissions.CompaniesRead, Permissions.DevicesRead, Permissions.DevicesManage,
                     Permissions.SensorsRead, Permissions.SensorsManage, Permissions.InventoryRead, Permissions.InventoryManualManage,
                     Permissions.ChangesRead, Permissions.AlertsRead, Permissions.AlertsManage,
-                    Permissions.MaintenanceRead, Permissions.MaintenanceManage, Permissions.ReportsExport
+                    Permissions.MaintenanceRead, Permissions.MaintenanceManage, Permissions.ReportsExport,
+                    Permissions.RemoteConnect
                 }),
 
             (RoleCodes.AssetManager, "Responsável Patrimonial", "Governança patrimonial, aprovação de inventário e alterações de hardware.",
@@ -112,5 +114,35 @@ public static class DbInitializer
         }
 
         await db.SaveChangesAsync(ct);
+    }
+
+    private static async Task EnsureRemoteSessionsTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "RemoteSessions" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_RemoteSessions" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "CompanyId" TEXT NOT NULL,
+                "InitiatedByUserId" TEXT NOT NULL,
+                "InitiatedByUserName" TEXT NOT NULL,
+                "Status" INTEGER NOT NULL,
+                "StartedAtUtc" TEXT NOT NULL,
+                "EndedAtUtc" TEXT NULL,
+                "ClientIpAddress" TEXT NULL,
+                "EndReason" TEXT NULL,
+                "FramesRelayed" INTEGER NOT NULL,
+                "InputEventsRelayed" INTEGER NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_RemoteSessions_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_RemoteSessions_DeviceId" ON "RemoteSessions" ("DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_RemoteSessions_TenantId_DeviceId_StartedAtUtc" ON "RemoteSessions" ("TenantId", "DeviceId", "StartedAtUtc");
+            """, ct);
     }
 }

@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   Cpu,
   HardDrive,
+  History,
   MemoryStick,
+  Monitor,
   Save,
   Shield,
   Thermometer,
@@ -41,6 +43,9 @@ import type {
   HardwareChangeItem,
   HardwareComponentItem,
   MonitoringProfile,
+  RemoteDeviceAvailability,
+  RemoteSessionStatus,
+  RemoteSessionSummary,
   SensorNode,
   SoftwareInventoryItem,
   TelemetryPoint,
@@ -74,6 +79,32 @@ const DEVICE_TABS = [
 type DeviceTabId = (typeof DEVICE_TABS)[number]['id'];
 
 const PERIODS: TimeRangePreset[] = ['15m', '1h', '6h', '24h', '7d', '30d', '90d'];
+
+const REMOTE_STATUS_META: Record<
+  RemoteSessionStatus,
+  { label: string; className: string }
+> = {
+  Pending: {
+    label: 'Conectando',
+    className: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800',
+  },
+  Active: {
+    label: 'Ativa',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+  },
+  Ended: {
+    label: 'Encerrada',
+    className: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  },
+  Failed: {
+    label: 'Falhou',
+    className: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800',
+  },
+  Rejected: {
+    label: 'Rejeitada',
+    className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+  },
+};
 
 interface DiagnosticFindingDto {
   id: string;
@@ -305,6 +336,53 @@ export function DeviceDetailPage() {
     enabled: Boolean(id) && activeTab === 'diagnostics',
   });
 
+  const remoteOnlineQuery = useQuery({
+    queryKey: ['remote-online-devices'],
+    queryFn: async (): Promise<RemoteDeviceAvailability[]> => {
+      try {
+        const res = await api.get<
+          RemoteDeviceAvailability[] | { items?: RemoteDeviceAvailability[] } | string[]
+        >('/api/v1/remote/online-devices');
+        if (Array.isArray(res)) {
+          return res.map((item) =>
+            typeof item === 'string'
+              ? { deviceId: item, isRemoteOnline: true, activeSessionsCount: 0 }
+              : item
+          );
+        }
+        return res?.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    enabled: Boolean(id),
+    refetchInterval: 15_000,
+  });
+
+  const remoteSessionsQuery = useQuery({
+    queryKey: ['device-remote-sessions', id],
+    queryFn: async (): Promise<RemoteSessionSummary[]> => {
+      try {
+        const res = await api.get<RemoteSessionSummary[] | { items?: RemoteSessionSummary[] }>(
+          '/api/v1/remote/sessions',
+          { deviceId: id }
+        );
+        return Array.isArray(res) ? res : res?.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    enabled: Boolean(id),
+    refetchInterval: 30_000,
+  });
+
+  const isRemoteReady = useMemo(() => {
+    if (!id) return false;
+    return (remoteOnlineQuery.data ?? []).some(
+      (item) => item.deviceId.toLowerCase() === id.toLowerCase() && item.isRemoteOnline !== false
+    );
+  }, [id, remoteOnlineQuery.data]);
+
   const updateConfigMutation = useMutation({
     mutationFn: () =>
       api.patch(`/api/v1/devices/${id}`, {
@@ -492,23 +570,52 @@ export function DeviceDetailPage() {
             </div>
           </div>
 
-          {/* Period Selector */}
-          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
-            {PERIODS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setPeriod(p)}
+          {/* Remote Connect + Period Selector */}
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate(`/devices/${device.id}/remote`)}
+              className={cn(
+                'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2',
+                isRemoteReady
+                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                  : 'bg-brand-600 text-white shadow-sm hover:bg-brand-700 focus:ring-brand-500/30'
+              )}
+            >
+              <Monitor className="h-4 w-4" />
+              <span>Conectar (Acesso Remoto)</span>
+              <span
                 className={cn(
-                  'rounded-md px-2.5 py-1 font-mono text-xs font-medium transition',
-                  period === p
-                    ? 'bg-brand-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
+                  isRemoteReady
+                    ? 'bg-emerald-500/30 text-white'
+                    : 'bg-white/15 text-white/90'
                 )}
               >
-                {p}
-              </button>
-            ))}
+                {isRemoteReady && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-200 animate-pulse" />
+                )}
+                {isRemoteReady ? 'Pronto' : 'Offline'}
+              </span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
+              {PERIODS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPeriod(p)}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 font-mono text-xs font-medium transition',
+                    period === p
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -676,6 +783,87 @@ export function DeviceDetailPage() {
                 <dd className="mt-0.5 text-xs">{formatDateTime(lastSeen)}</dd>
               </div>
             </dl>
+          </div>
+
+          {/* Últimas Sessões de Acesso Remoto */}
+          <div className="iw-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Últimas Sessões de Acesso Remoto
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate(`/devices/${device.id}/remote`)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:text-brand-300"
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                Abrir Console Remoto
+              </button>
+            </div>
+
+            {remoteSessionsQuery.isLoading ? (
+              <div className="p-5 text-xs text-slate-500">Carregando histórico de sessões remotas...</div>
+            ) : (remoteSessionsQuery.data?.length ?? 0) === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nenhuma sessão de acesso remoto registrada para este equipamento até o momento.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Operador</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                      <th className="px-4 py-2.5 font-semibold">Início</th>
+                      <th className="px-4 py-2.5 font-semibold">Término</th>
+                      <th className="px-4 py-2.5 font-semibold">IP Origem</th>
+                      <th className="px-4 py-2.5 font-semibold">Frames / Eventos</th>
+                      <th className="px-4 py-2.5 font-semibold">Motivo</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {remoteSessionsQuery.data!.slice(0, 10).map((session) => {
+                      const statusMeta = REMOTE_STATUS_META[session.status] ?? REMOTE_STATUS_META.Ended;
+                      return (
+                        <tr key={session.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-slate-100">
+                            {session.initiatedByUserName || 'Operador'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={cn(
+                                'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                                statusMeta.className
+                              )}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
+                            {formatDateTime(session.startedAtUtc)}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
+                            {session.endedAtUtc ? formatDateTime(session.endedAtUtc) : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs text-slate-500">
+                            {session.clientIpAddress || '—'}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                            {session.framesRelayed.toLocaleString('pt-BR')} / {session.inputEventsRelayed.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                            {session.endReason || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

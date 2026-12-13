@@ -36,7 +36,12 @@ import {
 } from '@/lib/format';
 import { DeviceStatusBadge } from '@/components/ui/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
-import type { DeviceStatus, DeviceSummary, PagedResult } from '@/types/api';
+import type {
+  DeviceStatus,
+  DeviceSummary,
+  PagedResult,
+  RemoteDeviceAvailability,
+} from '@/types/api';
 
 const columnHelper = createColumnHelper<DeviceSummary>();
 
@@ -63,6 +68,38 @@ export function DevicesPage() {
     },
     refetchInterval: 20_000,
   });
+
+  const remoteOnlineQuery = useQuery({
+    queryKey: ['remote-online-devices'],
+    queryFn: async (): Promise<RemoteDeviceAvailability[]> => {
+      try {
+        const res = await api.get<
+          RemoteDeviceAvailability[] | { items?: RemoteDeviceAvailability[] } | string[]
+        >('/api/v1/remote/online-devices');
+        if (Array.isArray(res)) {
+          return res.map((item) =>
+            typeof item === 'string'
+              ? { deviceId: item, isRemoteOnline: true, activeSessionsCount: 0 }
+              : item
+          );
+        }
+        return res?.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    refetchInterval: 15_000,
+  });
+
+  const remoteOnlineMap = useMemo(() => {
+    const map = new Map<string, RemoteDeviceAvailability>();
+    for (const item of remoteOnlineQuery.data ?? []) {
+      if (item.deviceId && item.isRemoteOnline !== false) {
+        map.set(item.deviceId.toLowerCase(), item);
+      }
+    }
+    return map;
+  }, [remoteOnlineQuery.data]);
 
   const devices = devicesQuery.data ?? [];
 
@@ -197,8 +234,46 @@ export function DevicesPage() {
           </span>
         ),
       }),
+      columnHelper.display({
+        id: 'remoteConnect',
+        header: 'Acesso Remoto',
+        enableSorting: false,
+        cell: (info) => {
+          const d = info.row.original;
+          const isRemoteReady = remoteOnlineMap.has(d.id.toLowerCase());
+          return (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/devices/${d.id}/remote`);
+              }}
+              title={
+                isRemoteReady
+                  ? 'Canal remoto pronto — clique para conectar imediatamente'
+                  : 'Tentar conexão remota (agente pode estar offline no canal remoto)'
+              }
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
+                isRemoteReady
+                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
+              )}
+            >
+              {isRemoteReady && (
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                </span>
+              )}
+              <Monitor className="h-3.5 w-3.5" />
+              <span>Conectar</span>
+            </button>
+          );
+        },
+      }),
     ],
-    [navigate]
+    [navigate, remoteOnlineMap]
   );
 
   const table = useReactTable({
@@ -335,14 +410,18 @@ export function DevicesPage() {
                   <tr key={hg.id}>
                     {hg.headers.map((header) => (
                       <th key={header.id} className="px-4 py-3 font-semibold">
-                        <button
-                          type="button"
-                          onClick={header.column.getToggleSortingHandler()}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
-                        >
-                          {flexRender(header.column.columnDef.header, header.getContext())}
-                          <ArrowUpDown className="h-3 w-3 opacity-60" />
-                        </button>
+                        {header.column.getCanSort() ? (
+                          <button
+                            type="button"
+                            onClick={header.column.getToggleSortingHandler()}
+                            className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                          >
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            <ArrowUpDown className="h-3 w-3 opacity-60" />
+                          </button>
+                        ) : (
+                          <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
+                        )}
                       </th>
                     ))}
                   </tr>
@@ -394,69 +473,108 @@ export function DevicesPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {devices.map((d) => (
-            <button
-              key={d.id}
-              type="button"
-              onClick={() => navigate(`/devices/${d.id}`)}
-              className="iw-card p-5 text-left transition hover:border-brand-400 dark:hover:border-brand-600"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate font-mono text-sm font-bold text-slate-900 dark:text-white">
-                    {d.displayName || d.hostname}
-                  </p>
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                    {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
-                  </p>
+          {devices.map((d) => {
+            const isRemoteReady = remoteOnlineMap.has(d.id.toLowerCase());
+            return (
+              <div
+                key={d.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => navigate(`/devices/${d.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/devices/${d.id}`);
+                  }
+                }}
+                className="iw-card cursor-pointer p-5 text-left transition hover:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:hover:border-brand-600"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-sm font-bold text-slate-900 dark:text-white">
+                      {d.displayName || d.hostname}
+                    </p>
+                    <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                      {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
+                    </p>
+                  </div>
+                  <DeviceStatusBadge status={d.status} />
                 </div>
-                <DeviceStatusBadge status={d.status} />
-              </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
-                <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
-                  <Cpu className="h-3.5 w-3.5 text-slate-400" />
-                  <span>CPU:</span>
-                  <strong className="ml-auto font-mono tabular-nums">
-                    {formatPercent(d.lastCpuUsagePercent ?? d.cpuUsagePercent)}
-                  </strong>
+                <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                    <Cpu className="h-3.5 w-3.5 text-slate-400" />
+                    <span>CPU:</span>
+                    <strong className="ml-auto font-mono tabular-nums">
+                      {formatPercent(d.lastCpuUsagePercent ?? d.cpuUsagePercent)}
+                    </strong>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                    <MemoryStick className="h-3.5 w-3.5 text-slate-400" />
+                    <span>RAM:</span>
+                    <strong className="ml-auto font-mono tabular-nums">
+                      {formatPercent(d.lastMemoryUsagePercent ?? d.memoryUsagePercent)}
+                    </strong>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                    <Thermometer className="h-3.5 w-3.5 text-slate-400" />
+                    <span>Temp:</span>
+                    <strong className="ml-auto font-mono tabular-nums">{formatTemp(d.maxTemperatureC)}</strong>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                    <HardDrive className="h-3.5 w-3.5 text-slate-400" />
+                    <span>Disco:</span>
+                    <strong className="ml-auto font-mono tabular-nums">
+                      {formatPercent(d.lastHighestDiskUsagePercent ?? d.diskUsagePercent)}
+                    </strong>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
-                  <MemoryStick className="h-3.5 w-3.5 text-slate-400" />
-                  <span>RAM:</span>
-                  <strong className="ml-auto font-mono tabular-nums">
-                    {formatPercent(d.lastMemoryUsagePercent ?? d.memoryUsagePercent)}
-                  </strong>
-                </div>
-                <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
-                  <Thermometer className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Temp:</span>
-                  <strong className="ml-auto font-mono tabular-nums">{formatTemp(d.maxTemperatureC)}</strong>
-                </div>
-                <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
-                  <HardDrive className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Disco:</span>
-                  <strong className="ml-auto font-mono tabular-nums">
-                    {formatPercent(d.lastHighestDiskUsagePercent ?? d.diskUsagePercent)}
-                  </strong>
-                </div>
-              </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
-                <span
-                  className={cn(
-                    'font-mono font-bold tabular-nums',
-                    healthScoreColor(d.lastHealthScore ?? d.healthScore ?? 100)
-                  )}
-                >
-                  Saúde {(d.lastHealthScore ?? d.healthScore) != null ? `${d.lastHealthScore ?? d.healthScore}/100` : '—'}
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">
-                  {formatRelativeTime(d.lastSeenAtUtc ?? d.lastSeenUtc)}
-                </span>
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+                  <div className="flex flex-col">
+                    <span
+                      className={cn(
+                        'font-mono font-bold tabular-nums',
+                        healthScoreColor(d.lastHealthScore ?? d.healthScore ?? 100)
+                      )}
+                    >
+                      Saúde {(d.lastHealthScore ?? d.healthScore) != null ? `${d.lastHealthScore ?? d.healthScore}/100` : '—'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatRelativeTime(d.lastSeenAtUtc ?? d.lastSeenUtc)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/devices/${d.id}/remote`);
+                    }}
+                    title={
+                      isRemoteReady
+                        ? 'Canal remoto pronto — clique para conectar imediatamente'
+                        : 'Abrir console de acesso remoto'
+                    }
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
+                      isRemoteReady
+                        ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
+                    )}
+                  >
+                    {isRemoteReady && (
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                      </span>
+                    )}
+                    <Monitor className="h-3.5 w-3.5" />
+                    <span>Conectar</span>
+                  </button>
+                </div>
               </div>
-            </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

@@ -5,6 +5,7 @@ import { LoginPage } from '@/pages/LoginPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { DevicesPage } from '@/pages/DevicesPage';
 import { DeviceDetailPage } from '@/pages/DeviceDetailPage';
+import { RemoteAccessPage } from '@/pages/RemoteAccessPage';
 import { MonitoringPage } from '@/pages/MonitoringPage';
 import { SensorsPage } from '@/pages/SensorsPage';
 import { AlertsPage } from '@/pages/AlertsPage';
@@ -41,6 +42,15 @@ export function App() {
       <Route
         path="/login"
         element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />}
+      />
+
+      <Route
+        path="/devices/:id/remote"
+        element={
+          <ProtectedRoute>
+            <RemoteAccessPage />
+          </ProtectedRoute>
+        }
       />
 
       <Route
