@@ -22,6 +22,7 @@ public sealed class AgentIngressController(
     AgentAuthService agentAuthService,
     HardwareChangeDetectionService changeDetectionService,
     AlertEngineService alertEngine,
+    DiagnosticAndHealthService diagnosticService,
     IHubContext<TelemetryHub> hubContext) : ControllerBase
 {
     private AuthenticatedAgentContext CurrentAgent =>
@@ -215,10 +216,37 @@ public sealed class AgentIngressController(
             alertBatch.Add((sensor, reading.NumericValue));
         }
 
+        var storagePercentValues = existingSensors.Values
+            .Where(s => s.Category == SensorCategory.Storage &&
+                        s.LastAvailabilityState == SensorAvailabilityState.Available &&
+                        s.LastNumericValue.HasValue &&
+                        (s.SensorType == SensorType.Percentage || s.Unit == "%") &&
+                        (s.Name.Contains("Used", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("Space", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("Load", StringComparison.OrdinalIgnoreCase)))
+            .Select(s => s.LastNumericValue!.Value)
+            .ToList();
+        if (storagePercentValues.Count > 0)
+        {
+            device.LastHighestDiskUsagePercent = Math.Round(storagePercentValues.Max(), 1);
+        }
+
         device.LastSeenAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
 
         await alertEngine.EvaluateSensorReadingsAsync(device, alertBatch, ct);
+
+        if (!device.LastHealthScore.HasValue || (DateTimeOffset.UtcNow - device.UpdatedAtUtc).TotalMinutes >= 2)
+        {
+            try
+            {
+                await diagnosticService.EvaluateDeviceAsync(device, ct);
+            }
+            catch
+            {
+                // Diagnóstico periódico não deve falhar a ingestão de telemetria
+            }
+        }
 
         var telemetryPayload = new
         {

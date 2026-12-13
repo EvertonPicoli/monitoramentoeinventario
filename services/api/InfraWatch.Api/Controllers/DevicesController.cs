@@ -90,7 +90,20 @@ public sealed class DevicesController(
                 d.PendingReboot,
                 d.LastCpuUsagePercent,
                 d.LastMemoryUsagePercent,
-                d.LastHighestDiskUsagePercent,
+                LastHighestDiskUsagePercent = d.LastHighestDiskUsagePercent ?? db.Sensors
+                    .Where(s => s.DeviceId == d.Id &&
+                                s.Category == SensorCategory.Storage &&
+                                s.LastAvailabilityState == SensorAvailabilityState.Available &&
+                                s.LastNumericValue != null &&
+                                (s.SensorType == SensorType.Percentage || s.Unit == "%") &&
+                                (s.Name.Contains("Used") || s.Name.Contains("Usado") || s.Name.Contains("Space") || s.Name.Contains("Load")))
+                    .Max(s => s.LastNumericValue),
+                MaxTemperatureC = db.Sensors
+                    .Where(s => s.DeviceId == d.Id &&
+                                s.SensorType == SensorType.Temperature &&
+                                s.LastAvailabilityState == SensorAvailabilityState.Available &&
+                                s.LastNumericValue != null)
+                    .Max(s => s.LastNumericValue),
                 d.LastHealthScore,
                 d.LastComplianceScore,
                 d.LastSeenAtUtc,
