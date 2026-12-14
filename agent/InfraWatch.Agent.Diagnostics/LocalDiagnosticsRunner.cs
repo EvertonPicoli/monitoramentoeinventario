@@ -7,6 +7,7 @@ using InfraWatch.Agent.Core.Abstractions;
 using InfraWatch.Agent.Core.Configuration;
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -27,6 +28,7 @@ public sealed record LocalDiagnosticsReport
     public int SoftwareCount { get; init; }
     public int DetectedServerRolesCount { get; init; }
     public int DetectedBackupJobsCount { get; init; }
+    public IReadOnlyList<DiskHealthSnapshotDto> Disks { get; init; } = Array.Empty<DiskHealthSnapshotDto>();
     public IReadOnlyList<ProviderDiagnosticsDto> SensorProviders { get; init; } = Array.Empty<ProviderDiagnosticsDto>();
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 }
@@ -70,6 +72,7 @@ public sealed class LocalDiagnosticsRunner
     private readonly ISecurityCollector _securityCollector;
     private readonly IServerRoleCollector _serverRoleCollector;
     private readonly IEnumerable<IBackupAdapter> _backupAdapters;
+    private readonly IDiskHealthCollector _diskHealthCollector;
     private readonly IAgentStorage _storage;
     private readonly ICredentialStore _credentialStore;
     private readonly IAgentTransport _transport;
@@ -83,6 +86,7 @@ public sealed class LocalDiagnosticsRunner
         ISecurityCollector securityCollector,
         IServerRoleCollector serverRoleCollector,
         IEnumerable<IBackupAdapter> backupAdapters,
+        IDiskHealthCollector diskHealthCollector,
         IAgentStorage storage,
         ICredentialStore credentialStore,
         IAgentTransport transport,
@@ -95,6 +99,7 @@ public sealed class LocalDiagnosticsRunner
         _securityCollector = securityCollector;
         _serverRoleCollector = serverRoleCollector;
         _backupAdapters = backupAdapters;
+        _diskHealthCollector = diskHealthCollector;
         _storage = storage;
         _credentialStore = credentialStore;
         _transport = transport;
@@ -224,6 +229,17 @@ public sealed class LocalDiagnosticsRunner
             }
         }
 
+        // Saúde de Discos (SMART / NVMe / BitLocker)
+        IReadOnlyList<DiskHealthSnapshotDto> diskHealth = Array.Empty<DiskHealthSnapshotDto>();
+        try
+        {
+            diskHealth = await _diskHealthCollector.CollectDiskHealthAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Erro no coletor de saúde de discos: {ex.Message}");
+        }
+
         return new LocalDiagnosticsReport
         {
             GeneratedAtUtc = DateTimeOffset.UtcNow,
@@ -239,6 +255,7 @@ public sealed class LocalDiagnosticsRunner
             SoftwareCount = softwareCount,
             DetectedServerRolesCount = rolesCount,
             DetectedBackupJobsCount = backupJobsCount,
+            Disks = diskHealth,
             SensorProviders = providerReports,
             Warnings = warnings
         };
@@ -266,6 +283,32 @@ public sealed class LocalDiagnosticsRunner
         sb.AppendLine($"Softwares:       {report.SoftwareCount} itens (via Registro Windows)");
         sb.AppendLine($"Server Roles:    {report.DetectedServerRolesCount} detectados");
         sb.AppendLine($"Backup Jobs:     {report.DetectedBackupJobsCount} detectados");
+        sb.AppendLine();
+        sb.AppendLine("--- Saúde de Discos (SMART / NVMe / BitLocker) ---");
+        if (report.Disks.Count == 0)
+        {
+            sb.AppendLine("  Nenhum disco físico detectado.");
+        }
+        else
+        {
+            foreach (var d in report.Disks)
+            {
+                var capGb = d.CapacityBytes.HasValue ? $"{d.CapacityBytes.Value / (1024.0 * 1024 * 1024):F0} GB" : "N/A";
+                var tempStr = d.TemperatureC.HasValue ? $"{d.TemperatureC.Value:F0}°C" : "N/A";
+                var wearStr = d.WearPercentage.HasValue ? $"{d.WearPercentage.Value:F0}%" : "N/A";
+                var badBlocks = (d.ReallocatedSectorCount ?? 0) + (d.CurrentPendingSectorCount ?? 0) + (d.OfflineUncorrectableCount ?? 0) + (d.MediaAndDataIntegrityErrors ?? 0);
+                var rwErrs = (d.ReadErrorsUncorrected ?? 0) + (d.WriteErrorsUncorrected ?? 0);
+                var bitLocker = string.IsNullOrWhiteSpace(d.EncryptionMethod) ? d.BitLockerStatus : $"{d.BitLockerStatus} ({d.EncryptionMethod})";
+
+                sb.AppendLine($"  [Disk {d.DiskIndex}] {d.Model} ({d.InterfaceType}/{d.MediaType}, {capGb})");
+                sb.AppendLine($"           Saúde: {d.HealthScore}/100 ({d.RiskLevel}) | Temp: {tempStr} | Desgaste: {wearStr} | BadBlocks: {badBlocks} | Erros R/W Incorr.: {rwErrs} | BitLocker: {bitLocker}");
+                sb.AppendLine($"           Resumo: {d.EstimatedFailureSummary}");
+                if (!string.IsNullOrWhiteSpace(d.SmartAccessLimitation))
+                {
+                    sb.AppendLine($"           Limitação: {d.SmartAccessLimitation}");
+                }
+            }
+        }
         sb.AppendLine();
         sb.AppendLine("--- Sensores Descobertos ---");
         foreach (var p in report.SensorProviders)

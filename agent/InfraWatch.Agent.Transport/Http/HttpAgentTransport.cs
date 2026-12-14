@@ -8,6 +8,7 @@ using InfraWatch.Agent.Core.Abstractions;
 using InfraWatch.Agent.Core.Configuration;
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Agent;
+using InfraWatch.Contracts.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -101,6 +102,16 @@ public sealed class HttpAgentTransport : IAgentTransport
             request,
             identity,
             idempotencyKey: null,
+            useGzip: true,
+            cancellationToken);
+
+    public Task SendDiskHealthAsync(DiskHealthBatchRequest request, AgentIdentity identity, CancellationToken cancellationToken = default) =>
+        SendJsonNoContentAsync(
+            HttpMethod.Post,
+            "disk-health",
+            request,
+            identity,
+            idempotencyKey: request.BatchId.ToString("D"),
             useGzip: true,
             cancellationToken);
 

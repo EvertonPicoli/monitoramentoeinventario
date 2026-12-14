@@ -58,7 +58,8 @@ public enum QueueItemKind
     Events = 1,
     Inventory = 2,
     Telemetry = 3,
-    Diagnostics = 4
+    Diagnostics = 4,
+    DiskHealth = 5
 }
 
 public sealed record QueuedItem
@@ -79,7 +80,8 @@ public sealed record QueueStats
     public int PendingInventory { get; init; }
     public int PendingTelemetry { get; init; }
     public int PendingDiagnostics { get; init; }
-    public int TotalPending => PendingEvents + PendingInventory + PendingTelemetry + PendingDiagnostics;
+    public int PendingDiskHealth { get; init; }
+    public int TotalPending => PendingEvents + PendingInventory + PendingTelemetry + PendingDiagnostics + PendingDiskHealth;
     public long DatabaseSizeBytes { get; init; }
     public long DroppedItemsCount { get; init; }
 }

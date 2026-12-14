@@ -6,6 +6,9 @@ import {
   Clock,
   HelpCircle,
   Info,
+  Lock,
+  LockOpen,
+  RefreshCw,
   ShieldAlert,
   WifiOff,
   XCircle,
@@ -22,6 +25,7 @@ import type {
   AlertSeverity,
   AlertStatus,
   DeviceStatus,
+  DiskHealthRiskLevel,
   HardwareChangeStatus,
   SensorAvailabilityState,
 } from '@/types/api';
@@ -145,4 +149,131 @@ export function SensorAvailabilityBadge({ state }: { state: SensorAvailabilitySt
     default:
       return <SemanticBadge tone="unavailable" label={SENSOR_AVAILABILITY_LABEL[state] || state} icon={<HelpCircle className="h-3.5 w-3.5" />} />;
   }
+}
+
+export function DiskRiskBadge({ riskLevel, className }: { riskLevel?: DiskHealthRiskLevel | string | null; className?: string }) {
+  switch (riskLevel) {
+    case 'Healthy':
+      return (
+        <SemanticBadge
+          tone="normal"
+          label="Saudável"
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Attention':
+      return (
+        <SemanticBadge
+          tone="attention"
+          label="Atenção"
+          icon={<AlertCircle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Warning':
+      return (
+        <SemanticBadge
+          tone="warning"
+          label="Risco Elevado"
+          icon={<AlertTriangle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Critical':
+      return (
+        <SemanticBadge
+          tone="critical"
+          label="Falha Iminente"
+          icon={<XCircle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Unknown':
+    default:
+      return (
+        <SemanticBadge
+          tone="unavailable"
+          label="Indeterminado"
+          icon={<HelpCircle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+  }
+}
+
+export function BitLockerStatusBadge({
+  status,
+  className,
+}: {
+  status?: string | null;
+  className?: string;
+}) {
+  const normalized = (status || '').trim().toLowerCase();
+  if (
+    normalized === 'protected' ||
+    normalized === 'encrypted' ||
+    normalized === 'fullyencrypted' ||
+    normalized === 'on' ||
+    normalized === 'protegido'
+  ) {
+    return (
+      <SemanticBadge
+        tone="normal"
+        label="Protegido"
+        icon={<Lock className="h-3.5 w-3.5" />}
+        className={className}
+      />
+    );
+  }
+  if (
+    normalized === 'encrypting' ||
+    normalized === 'encryptioninprogress' ||
+    normalized === 'criptografando'
+  ) {
+    return (
+      <SemanticBadge
+        tone="info"
+        label="Criptografando"
+        icon={<RefreshCw className="h-3.5 w-3.5" />}
+        className={className}
+      />
+    );
+  }
+  if (
+    normalized === 'unencrypted' ||
+    normalized === 'decrypted' ||
+    normalized === 'fullydecrypted' ||
+    normalized === 'off' ||
+    normalized === 'disabled' ||
+    normalized === 'sem criptografia' ||
+    normalized === 'notprotected'
+  ) {
+    return (
+      <SemanticBadge
+        tone="warning"
+        label="Sem Criptografia"
+        icon={<LockOpen className="h-3.5 w-3.5" />}
+        className={className}
+      />
+    );
+  }
+  if (normalized === 'suspended' || normalized === 'suspenso' || normalized === 'decrypting') {
+    return (
+      <SemanticBadge
+        tone="attention"
+        label={normalized === 'decrypting' ? 'Descriptografando' : 'Suspenso'}
+        icon={<AlertTriangle className="h-3.5 w-3.5" />}
+        className={className}
+      />
+    );
+  }
+  return (
+    <SemanticBadge
+      tone="unavailable"
+      label="Desconhecido"
+      icon={<HelpCircle className="h-3.5 w-3.5" />}
+      className={className}
+    />
+  );
 }

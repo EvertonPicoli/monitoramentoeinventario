@@ -9,6 +9,7 @@ using InfraWatch.Agent.Core.Models;
 using InfraWatch.Agent.Transport.Update;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -36,6 +37,7 @@ public sealed class AgentOrchestrationService
     private readonly ISecurityCollector _securityCollector;
     private readonly IServerRoleCollector _serverRoleCollector;
     private readonly IEnumerable<IBackupAdapter> _backupAdapters;
+    private readonly IDiskHealthCollector _diskHealthCollector;
     private readonly IAgentStorage _storage;
     private readonly ICredentialStore _credentialStore;
     private readonly IAgentTransport _transport;
@@ -60,6 +62,7 @@ public sealed class AgentOrchestrationService
         ISecurityCollector securityCollector,
         IServerRoleCollector serverRoleCollector,
         IEnumerable<IBackupAdapter> backupAdapters,
+        IDiskHealthCollector diskHealthCollector,
         IAgentStorage storage,
         ICredentialStore credentialStore,
         IAgentTransport transport,
@@ -75,6 +78,7 @@ public sealed class AgentOrchestrationService
         _securityCollector = securityCollector;
         _serverRoleCollector = serverRoleCollector;
         _backupAdapters = backupAdapters;
+        _diskHealthCollector = diskHealthCollector;
         _storage = storage;
         _credentialStore = credentialStore;
         _transport = transport;
@@ -365,6 +369,33 @@ public sealed class AgentOrchestrationService
         await _storage.EnqueueAsync(QueueItemKind.Events, batch.BatchId, json, cancellationToken);
     }
 
+    public async Task CollectAndEnqueueDiskHealthAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var disks = await _diskHealthCollector.CollectDiskHealthAsync(cancellationToken);
+            if (disks.Count == 0)
+            {
+                return;
+            }
+
+            var batch = new DiskHealthBatchRequest
+            {
+                BatchId = Guid.NewGuid(),
+                CollectedAtUtc = DateTimeOffset.UtcNow,
+                Disks = disks.ToList()
+            };
+
+            var json = JsonSerializer.Serialize(batch, JsonOptions);
+            await _storage.EnqueueAsync(QueueItemKind.DiskHealth, batch.BatchId, json, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Coleta de saúde de discos falhou: {ex.Message}");
+            _logger.LogWarning(ex, "Falha ao coletar saúde de discos (SMART/NVMe/BitLocker).");
+        }
+    }
+
     public async Task<int> FlushOfflineQueueAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
     {
         var delivered = 0;
@@ -406,6 +437,14 @@ public sealed class AgentOrchestrationService
                         if (diag is not null)
                         {
                             await _transport.SendDiagnosticsAsync(identity, diag, cancellationToken);
+                        }
+                        break;
+
+                    case QueueItemKind.DiskHealth:
+                        var diskHealth = JsonSerializer.Deserialize<DiskHealthBatchRequest>(item.PayloadJson, JsonOptions);
+                        if (diskHealth is not null)
+                        {
+                            await _transport.SendDiskHealthAsync(diskHealth, identity, cancellationToken);
                         }
                         break;
                 }
@@ -491,6 +530,7 @@ public sealed class AgentOrchestrationService
 
         await CollectAndEnqueueSensorsAsync(identity, filter: null, cancellationToken);
         await CollectAndEnqueueInventoryAsync(identity, "RunOnce", includeSoftware: true, cancellationToken);
+        await CollectAndEnqueueDiskHealthAsync(identity, cancellationToken);
         await CollectAndEnqueueEventsAsync(identity, cancellationToken);
         await SendHeartbeatAsync(identity, cancellationToken);
         var delivered = await FlushOfflineQueueAsync(identity, cancellationToken);

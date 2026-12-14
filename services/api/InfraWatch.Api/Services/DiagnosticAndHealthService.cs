@@ -414,9 +414,9 @@ public sealed class DiagnosticAndHealthService(
             }
         }
 
-        // Desativa achados antigos e persiste os atuais
+        // Desativa achados antigos do motor geral e persiste os atuais (preserva achados gerenciados pelo DiskHealthMonitor)
         var oldFindings = await db.DiagnosticFindings
-            .Where(f => f.DeviceId == device.Id && f.IsActive)
+            .Where(f => f.DeviceId == device.Id && f.IsActive && f.Source != "DiskHealthMonitor")
             .ToListAsync(ct);
         foreach (var old in oldFindings)
             old.IsActive = false;

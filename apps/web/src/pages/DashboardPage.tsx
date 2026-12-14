@@ -3,12 +3,15 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type * as echarts from 'echarts';
 import {
+  Activity,
   AlertTriangle,
   Bell,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
   GitCompareArrows,
+  HardDrive,
+  Lock,
   Monitor,
   RefreshCw,
   RotateCcw,
@@ -20,10 +23,17 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatDateTime, formatPercent, formatRelativeTime, healthScoreColor } from '@/lib/format';
+import { cn, formatBytes, formatDateTime, formatPercent, formatRelativeTime, healthScoreColor } from '@/lib/format';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { EChart } from '@/components/ui/EChart';
-import { AlertSeverityBadge, AlertStatusBadge, DeviceStatusBadge } from '@/components/ui/StatusBadge';
+import {
+  AlertSeverityBadge,
+  AlertStatusBadge,
+  BitLockerStatusBadge,
+  DeviceStatusBadge,
+  DiskRiskBadge,
+} from '@/components/ui/StatusBadge';
+import { diskScoreColors } from '@/components/storage/DiskHealthPanel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type { DashboardSummary } from '@/types/api';
 
@@ -66,6 +76,30 @@ export function DashboardPage() {
   const osDistribution = data?.osDistribution ?? [];
   const healthTrend = data?.healthTrend ?? [];
   const recentIncidents = data?.recentIncidents ?? [];
+
+  const storageHealth = data?.storageHealth;
+  const worstDisks = storageHealth?.worstDisks ?? [];
+  const totalMonitoredDisks = storageHealth?.totalDisks ?? 0;
+  const healthyDisksCount = storageHealth?.healthyDisks ?? 0;
+  const atRiskDisksCount =
+    storageHealth?.disksAtRisk ??
+    (storageHealth?.attentionDisks ?? 0) +
+      (storageHealth?.warningDisks ?? 0) +
+      (storageHealth?.criticalDisks ?? 0);
+  const criticalDisksCount = storageHealth?.criticalDisks ?? 0;
+  const totalBadBlocksCount =
+    storageHealth?.totalBadBlocks ??
+    (storageHealth?.totalReallocatedSectors ?? 0) +
+      (storageHealth?.totalPendingSectors ?? 0) +
+      (storageHealth?.totalUncorrectableSectors ?? 0);
+  const disksWithBadBlocks = storageHealth?.disksWithBadBlocks ?? 0;
+  const totalReadWriteErrors =
+    storageHealth?.totalReadWriteErrors ??
+    (storageHealth?.totalReadErrorsUncorrected ?? 0) +
+      (storageHealth?.totalWriteErrorsUncorrected ?? 0);
+  const disksWithRwErrors = storageHealth?.disksWithReadWriteErrors ?? 0;
+  const encryptedDisksCount = storageHealth?.encryptedDisks ?? 0;
+  const unencryptedDisksCount = storageHealth?.unencryptedDisks ?? 0;
 
   const statusChartOption = useMemo<echarts.EChartsOption>(() => {
     return {
@@ -319,6 +353,336 @@ export function DashboardPage() {
             <EChart option={healthTrendOption} height={250} />
           )}
         </div>
+      </div>
+
+      {/* Saúde dos Discos (SMART, Bad Blocks, Leitura/Gravação e Segurança) */}
+      <div className="iw-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400">
+              <HardDrive className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Saúde dos Discos (SMART, Bad Blocks, Leitura/Gravação e Segurança)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Monitoramento preditivo de integridade física, erros de mídia, desgaste e criptografia BitLocker
+              </p>
+            </div>
+          </div>
+          {storageHealth?.averageHealthScore != null && totalMonitoredDisks > 0 && (
+            <span
+              className={cn(
+                'rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800',
+                healthScoreColor(storageHealth.averageHealthScore)
+              )}
+            >
+              Saúde Média: {storageHealth.averageHealthScore.toFixed(0)}%
+            </span>
+          )}
+        </div>
+
+        {/* Mini-cards de Indicadores de Armazenamento */}
+        <div className="grid grid-cols-1 gap-3 border-b border-slate-200 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-900/40 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Discos Monitorados</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {totalMonitoredDisks}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">{healthyDisksCount} saudáveis</span>
+                {' · '}
+                <span className={cn(atRiskDisksCount > 0 ? 'font-semibold text-orange-600 dark:text-orange-400' : '')}>
+                  {atRiskDisksCount} em risco{criticalDisksCount > 0 ? ` (${criticalDisksCount} críticos)` : ''}
+                </span>
+              </p>
+            </div>
+            <div
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                criticalDisksCount > 0
+                  ? 'bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-400'
+                  : atRiskDisksCount > 0
+                    ? 'bg-orange-50 text-orange-600 dark:bg-orange-950/60 dark:text-orange-400'
+                    : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+              )}
+            >
+              <HardDrive className="h-4 w-4" />
+            </div>
+          </div>
+
+          <div
+            className={cn(
+              'flex items-start justify-between gap-3 rounded-xl border p-3.5',
+              totalBadBlocksCount > 0
+                ? 'border-red-200 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/30'
+                : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+            )}
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Bad Blocks Detectados</p>
+              <p
+                className={cn(
+                  'mt-1 font-mono text-2xl font-bold tabular-nums',
+                  totalBadBlocksCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'
+                )}
+              >
+                {totalBadBlocksCount.toLocaleString('pt-BR')}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {totalBadBlocksCount > 0
+                  ? `${disksWithBadBlocks} disco(s) com setores defeituosos`
+                  : 'Realocados, pendentes e incorrigíveis'}
+              </p>
+            </div>
+            <div
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                totalBadBlocksCount > 0
+                  ? 'bg-red-100 text-red-600 dark:bg-red-900/60 dark:text-red-400'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              )}
+            >
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+          </div>
+
+          <div
+            className={cn(
+              'flex items-start justify-between gap-3 rounded-xl border p-3.5',
+              totalReadWriteErrors > 0
+                ? 'border-orange-200 bg-orange-50/70 dark:border-orange-900/70 dark:bg-orange-950/30'
+                : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+            )}
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Erros de Leitura / Gravação</p>
+              <p
+                className={cn(
+                  'mt-1 font-mono text-2xl font-bold tabular-nums',
+                  totalReadWriteErrors > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-900 dark:text-white'
+                )}
+              >
+                {totalReadWriteErrors.toLocaleString('pt-BR')}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {totalReadWriteErrors > 0
+                  ? `${disksWithRwErrors} disco(s) com erros R/W não corrigidos`
+                  : 'Sem erros R/W não corrigidos'}
+              </p>
+            </div>
+            <div
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                totalReadWriteErrors > 0
+                  ? 'bg-orange-100 text-orange-600 dark:bg-orange-900/60 dark:text-orange-400'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              )}
+            >
+              <Activity className="h-4 w-4" />
+            </div>
+          </div>
+
+          <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Segurança BitLocker</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {encryptedDisksCount} / {totalMonitoredDisks}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">{encryptedDisksCount} protegidos</span>
+                {' · '}
+                <span className={cn(unencryptedDisksCount > 0 ? 'font-semibold text-amber-600 dark:text-amber-400' : '')}>
+                  {unencryptedDisksCount} sem criptografia
+                </span>
+              </p>
+            </div>
+            <div
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                unencryptedDisksCount > 0
+                  ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400'
+                  : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+              )}
+            >
+              <Lock className="h-4 w-4" />
+            </div>
+          </div>
+        </div>
+
+        {/* Tabela de Discos Monitorados (worstDisks) */}
+        {worstDisks.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              title="Nenhuma leitura SMART de disco recebida ainda"
+              description="Assim que os agentes Windows concluírem o primeiro ciclo de coleta SMART e BitLocker, os discos físicos e predições de falha aparecerão aqui."
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Equipamento</th>
+                  <th className="px-4 py-3 font-semibold">Disco</th>
+                  <th className="px-4 py-3 font-semibold">Saúde Geral</th>
+                  <th className="px-4 py-3 font-semibold">Bad Blocks (R / P / I)</th>
+                  <th className="px-4 py-3 font-semibold">Erros R/W</th>
+                  <th className="px-4 py-3 font-semibold">Desgaste / Temp.</th>
+                  <th className="px-4 py-3 font-semibold">Segurança</th>
+                  <th className="px-4 py-3 font-semibold">Predição / Diagnóstico</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {worstDisks.map((disk) => {
+                  const score = Math.max(0, Math.min(100, Math.round(disk.healthScore ?? 0)));
+                  const scoreStyle = diskScoreColors(score, disk.riskLevel);
+                  const reallocated = disk.reallocatedSectorCount ?? 0;
+                  const pending = disk.currentPendingSectorCount ?? 0;
+                  const uncorrectable = disk.offlineUncorrectableCount ?? 0;
+                  const badSum = reallocated + pending + uncorrectable;
+                  const readErr = disk.readErrorsUncorrected ?? 0;
+                  const writeErr = disk.writeErrorsUncorrected ?? 0;
+                  const rwSum = readErr + writeErr;
+                  const driveType =
+                    disk.mediaType && disk.mediaType !== 'Unknown'
+                      ? disk.mediaType
+                      : disk.interfaceType && disk.interfaceType !== 'Unknown'
+                        ? disk.interfaceType
+                        : null;
+
+                  return (
+                    <tr
+                      key={disk.id || `${disk.deviceId}-${disk.diskIndex}-${disk.serialNumber || disk.model}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => navigate(`/devices/${disk.deviceId}`)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          navigate(`/devices/${disk.deviceId}`);
+                        }
+                      }}
+                      className="cursor-pointer transition hover:bg-slate-50 focus:bg-slate-50 focus:outline-none dark:hover:bg-slate-800/50 dark:focus:bg-slate-800/50"
+                    >
+                      <td className="px-4 py-3">
+                        <span className="font-mono text-xs font-semibold text-brand-600 dark:text-brand-400">
+                          {disk.deviceHostname || disk.deviceId.slice(0, 8)}
+                        </span>
+                        {disk.companyName && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{disk.companyName}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5">
+                          <span className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-slate-100" title={disk.model}>
+                            {disk.model || `Disco #${disk.diskIndex}`}
+                          </span>
+                          {driveType && (
+                            <span className="shrink-0 rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {driveType}
+                            </span>
+                          )}
+                        </div>
+                        {disk.capacityBytes != null && (
+                          <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {formatBytes(disk.capacityBytes)}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                              <div
+                                className={cn('h-full rounded-full', scoreStyle.bar)}
+                                style={{ width: `${score}%` }}
+                              />
+                            </div>
+                            <span className={cn('font-mono text-xs font-bold tabular-nums', scoreStyle.text)}>
+                              {score}%
+                            </span>
+                          </div>
+                          <div>
+                            <DiskRiskBadge riskLevel={disk.riskLevel} className="text-[11px] py-0 px-2" />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                        <span
+                          className={cn(
+                            badSum > 0
+                              ? 'font-bold text-red-600 dark:text-red-400'
+                              : 'text-slate-600 dark:text-slate-400'
+                          )}
+                          title={`Realocados: ${reallocated} | Pendentes: ${pending} | Incorrigíveis: ${uncorrectable}`}
+                        >
+                          {reallocated} / {pending} / {uncorrectable}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                        <span
+                          className={cn(
+                            rwSum > 0
+                              ? 'font-bold text-orange-600 dark:text-orange-400'
+                              : 'text-slate-600 dark:text-slate-400'
+                          )}
+                          title={`Leitura não corrigidos: ${readErr} | Gravação não corrigidos: ${writeErr}`}
+                        >
+                          {readErr} / {writeErr}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums whitespace-nowrap">
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {disk.wearPercentage != null ? `${disk.wearPercentage.toFixed(0)}%` : '—'}
+                        </span>
+                        <span className="mx-1 text-slate-400">·</span>
+                        <span
+                          className={cn(
+                            disk.temperatureC != null && disk.temperatureC >= 60
+                              ? 'font-bold text-red-600 dark:text-red-400'
+                              : disk.temperatureC != null && disk.temperatureC >= 50
+                                ? 'font-semibold text-orange-600 dark:text-orange-400'
+                                : 'text-slate-700 dark:text-slate-300'
+                          )}
+                        >
+                          {disk.temperatureC != null ? `${disk.temperatureC.toFixed(0)} °C` : '—'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-col items-start gap-0.5">
+                          <BitLockerStatusBadge status={disk.bitLockerStatus} className="text-[11px] py-0 px-2" />
+                          {disk.encryptionMethod && (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {disk.encryptionMethod}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p
+                          className={cn(
+                            'max-w-[240px] truncate text-xs',
+                            disk.riskLevel === 'Critical' || disk.predictFailure
+                              ? 'font-semibold text-red-600 dark:text-red-400'
+                              : disk.riskLevel === 'Warning'
+                                ? 'font-medium text-orange-600 dark:text-orange-400'
+                                : 'text-slate-600 dark:text-slate-400'
+                          )}
+                          title={disk.estimatedFailureSummary || undefined}
+                        >
+                          {disk.estimatedFailureSummary || 'Operando dentro dos parâmetros normais'}
+                        </p>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Top Risk Devices */}

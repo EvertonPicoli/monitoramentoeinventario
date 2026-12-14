@@ -274,7 +274,7 @@ public sealed class SqliteOfflineQueue : IAgentStorage
     {
         await EnsureInitializedAsync(cancellationToken);
 
-        int events = 0, inventory = 0, telemetry = 0, diagnostics = 0;
+        int events = 0, inventory = 0, telemetry = 0, diagnostics = 0, diskHealth = 0;
         long dropped = 0;
 
         await _gate.WaitAsync(cancellationToken);
@@ -297,6 +297,7 @@ public sealed class SqliteOfflineQueue : IAgentStorage
                         case QueueItemKind.Inventory: inventory = count; break;
                         case QueueItemKind.Telemetry: telemetry = count; break;
                         case QueueItemKind.Diagnostics: diagnostics = count; break;
+                        case QueueItemKind.DiskHealth: diskHealth = count; break;
                     }
                 }
             }
@@ -318,6 +319,7 @@ public sealed class SqliteOfflineQueue : IAgentStorage
             PendingInventory = inventory,
             PendingTelemetry = telemetry,
             PendingDiagnostics = diagnostics,
+            PendingDiskHealth = diskHealth,
             DatabaseSizeBytes = GetDatabaseTotalBytes(),
             DroppedItemsCount = dropped
         };
@@ -369,6 +371,7 @@ public sealed class SqliteOfflineQueue : IAgentStorage
     {
         QueueItemKind.Events => 1,
         QueueItemKind.Inventory => 2,
+        QueueItemKind.DiskHealth => 2,
         QueueItemKind.Telemetry => 3,
         QueueItemKind.Diagnostics => 4,
         _ => 5

@@ -24,6 +24,7 @@ public sealed class AgentOptions
     public int BackupStatusIntervalMinutes { get; set; } = 60;
     public int ConfigSyncIntervalMinutes { get; set; } = 15;
     public int DiagnosticsIntervalMinutes { get; set; } = 30;
+    public int DiskHealthIntervalMinutes { get; set; } = 5;
 
     // Armazenamento offline (SQLite)
     public int MaxOfflineStorageMb { get; set; } = 100;
@@ -39,7 +40,7 @@ public sealed class AgentOptions
     public int HttpTimeoutSeconds { get; set; } = 30;
     public int MaxRetryAttempts { get; set; } = 4;
     public string[] AllowedUpdateHosts { get; set; } = Array.Empty<string>();
-    public string AgentVersion { get; set; } = "1.0.1";
+    public string AgentVersion { get; set; } = "1.0.5";
 
     public void ApplyProfileDefaults(MonitoringProfile profile)
     {

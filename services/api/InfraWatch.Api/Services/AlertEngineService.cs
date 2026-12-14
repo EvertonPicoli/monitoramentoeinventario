@@ -1,8 +1,10 @@
+using System.Text.Json;
 using InfraWatch.Api.Data;
 using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Hubs;
 using InfraWatch.Api.Security;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
@@ -171,6 +173,167 @@ public sealed class AlertEngineService(
                 await AutoResolveAlertAsync(device.Id, key, $"Backup {job.JobName} concluído com sucesso.", ct);
             }
         }
+    }
+
+    public async Task EvaluateDiskHealthAsync(
+        Device device,
+        IReadOnlyList<DiskHealthRecord> disks,
+        CancellationToken ct = default)
+    {
+        if (disks.Count == 0) return;
+
+        var now = DateTimeOffset.UtcNow;
+        var existingFindings = await db.DiagnosticFindings
+            .Where(f => f.DeviceId == device.Id && f.Category == "Storage" && f.RuleCode.StartsWith("DISK_HEALTH_RISK_") && f.IsActive)
+            .ToListAsync(ct);
+
+        var findingsChanged = false;
+
+        foreach (var disk in disks)
+        {
+            var hasCriticalCounters =
+                disk.PredictFailure ||
+                (disk.CurrentPendingSectorCount ?? 0) > 0 ||
+                (disk.OfflineUncorrectableCount ?? 0) > 0 ||
+                (disk.MediaAndDataIntegrityErrors ?? 0) > 0 ||
+                (disk.ReadErrorsUncorrected ?? 0) > 0 ||
+                (disk.WriteErrorsUncorrected ?? 0) > 0;
+
+            var isCritical = hasCriticalCounters || disk.RiskLevel == DiskHealthRiskLevel.Critical;
+            var isWarning = !isCritical && disk.RiskLevel == DiskHealthRiskLevel.Warning;
+
+            var criticalKey = $"diskhealth:{device.Id}:{disk.DiskIndex}:critical";
+            var warningKey = $"diskhealth:{device.Id}:{disk.DiskIndex}:warning";
+            var ruleCode = $"DISK_HEALTH_RISK_{disk.DiskIndex}";
+            var diskLabel = string.IsNullOrWhiteSpace(disk.Model) ? $"Disco #{disk.DiskIndex}" : $"{disk.Model} (Disco #{disk.DiskIndex})";
+
+            if (isCritical || isWarning)
+            {
+                var severity = isCritical ? AlertSeverity.Critical : AlertSeverity.Warning;
+                var dedupKey = isCritical ? criticalKey : warningKey;
+                var oppositeKey = isCritical ? warningKey : criticalKey;
+
+                var evidences = new List<string>
+                {
+                    $"Disco: {diskLabel} ({disk.MediaType} / {disk.InterfaceType})",
+                    $"Score de saúde: {disk.HealthScore}/100 (Risco: {disk.RiskLevel})"
+                };
+
+                if (disk.PredictFailure)
+                    evidences.Add("SMART PredictFailure = ATIVO (falha iminente prevista pelo firmware).");
+                if ((disk.CurrentPendingSectorCount ?? 0) > 0)
+                    evidences.Add($"Setores pendentes (Bad Blocks): {disk.CurrentPendingSectorCount}");
+                if ((disk.OfflineUncorrectableCount ?? 0) > 0)
+                    evidences.Add($"Setores incorrigíveis offline: {disk.OfflineUncorrectableCount}");
+                if ((disk.ReallocatedSectorCount ?? 0) > 0)
+                    evidences.Add($"Setores realocados: {disk.ReallocatedSectorCount}");
+                if ((disk.MediaAndDataIntegrityErrors ?? 0) > 0)
+                    evidences.Add($"Erros de mídia/integridade NVMe: {disk.MediaAndDataIntegrityErrors}");
+                if ((disk.ReadErrorsUncorrected ?? 0) > 0)
+                    evidences.Add($"Erros de leitura não corrigidos: {disk.ReadErrorsUncorrected}");
+                if ((disk.WriteErrorsUncorrected ?? 0) > 0)
+                    evidences.Add($"Erros de gravação não corrigidos: {disk.WriteErrorsUncorrected}");
+                if (disk.WearPercentage.HasValue && disk.WearPercentage.Value >= 80)
+                    evidences.Add($"Desgaste de mídia (Wear): {disk.WearPercentage.Value:0.#}%");
+                if (disk.TemperatureC.HasValue && disk.TemperatureC.Value >= 55)
+                    evidences.Add($"Temperatura elevada: {disk.TemperatureC.Value:0.#} °C");
+
+                var title = isCritical
+                    ? $"Risco crítico de falha de disco ({diskLabel}) — {device.Hostname}"
+                    : $"Atenção na saúde do disco ({diskLabel}) — {device.Hostname}";
+
+                var summaryText = !string.IsNullOrWhiteSpace(disk.EstimatedFailureSummary)
+                    ? disk.EstimatedFailureSummary
+                    : string.Join(" | ", evidences.Skip(1));
+
+                var message = $"{device.Hostname}: {diskLabel} — {summaryText}";
+
+                await OpenOrUpdateAlertAsync(
+                    device,
+                    null,
+                    null,
+                    dedupKey,
+                    title,
+                    message,
+                    "Storage",
+                    severity,
+                    disk.HealthScore,
+                    isCritical ? 50 : 75,
+                    15,
+                    ct);
+
+                await AutoResolveAlertAsync(
+                    device.Id,
+                    oppositeKey,
+                    $"Severidade do disco #{disk.DiskIndex} alterada para {severity}.",
+                    ct);
+
+                var recommendations = isCritical
+                    ? new[]
+                    {
+                        "Realizar backup imediato de todos os dados críticos armazenados nesta unidade.",
+                        "Agendar substituição urgente do disco físico antes de falha irreversível.",
+                        "Verificar logs de eventos do sistema (Disk / Ntfs / WHEA) e integridade do cabo/porta."
+                    }
+                    : new[]
+                    {
+                        "Validar rotina de backup do equipamento e acompanhar evolução dos contadores SMART.",
+                        "Planejar substituição preventiva da unidade caso o desgaste ou erros avancem."
+                    };
+
+                var hypothesis = isCritical
+                    ? $"Hipótese de degradação severa ou falha física iminente na unidade {diskLabel} com risco de perda de dados."
+                    : $"Hipótese de degradação progressiva ou desgaste elevado na unidade {diskLabel}.";
+
+                var existingFinding = existingFindings.FirstOrDefault(f => f.RuleCode == ruleCode);
+                if (existingFinding is not null)
+                {
+                    existingFinding.Severity = severity;
+                    existingFinding.Title = title.Length > 200 ? title[..200] : title;
+                    existingFinding.Hypothesis = hypothesis.Length > 1500 ? hypothesis[..1500] : hypothesis;
+                    existingFinding.EvidencesJson = JsonSerializer.Serialize(evidences);
+                    existingFinding.ConfidenceScore = isCritical ? 0.94 : 0.82;
+                    existingFinding.RecommendationsJson = JsonSerializer.Serialize(recommendations);
+                    existingFinding.DetectedAtUtc = now;
+                    findingsChanged = true;
+                }
+                else
+                {
+                    db.DiagnosticFindings.Add(new DiagnosticFinding
+                    {
+                        TenantId = device.TenantId,
+                        DeviceId = device.Id,
+                        Category = "Storage",
+                        RuleCode = ruleCode,
+                        Severity = severity,
+                        Title = title.Length > 200 ? title[..200] : title,
+                        Hypothesis = hypothesis.Length > 1500 ? hypothesis[..1500] : hypothesis,
+                        EvidencesJson = JsonSerializer.Serialize(evidences),
+                        ConfidenceScore = isCritical ? 0.94 : 0.82,
+                        RecommendationsJson = JsonSerializer.Serialize(recommendations),
+                        Limitations = "Hipótese baseada em atributos SMART/NVMe e contadores de erro coletados pelo agente.",
+                        Source = "DiskHealthMonitor",
+                        IsActive = true,
+                        DetectedAtUtc = now
+                    });
+                    findingsChanged = true;
+                }
+            }
+            else
+            {
+                await AutoResolveAlertAsync(device.Id, criticalKey, $"Disco #{disk.DiskIndex} retornou a estado saudável (score {disk.HealthScore}).", ct);
+                await AutoResolveAlertAsync(device.Id, warningKey, $"Disco #{disk.DiskIndex} retornou a estado saudável (score {disk.HealthScore}).", ct);
+
+                foreach (var oldFinding in existingFindings.Where(f => f.RuleCode == ruleCode))
+                {
+                    oldFinding.IsActive = false;
+                    findingsChanged = true;
+                }
+            }
+        }
+
+        if (findingsChanged)
+            await db.SaveChangesAsync(ct);
     }
 
     public async Task<AlertInstance> TransitionAlertAsync(

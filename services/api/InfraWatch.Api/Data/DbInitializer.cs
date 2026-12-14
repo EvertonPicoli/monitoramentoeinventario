@@ -17,6 +17,7 @@ public static class DbInitializer
         {
             await db.Database.EnsureCreatedAsync(ct);
             await EnsureRemoteSessionsTableIfMissingAsync(db, ct);
+            await EnsureDiskHealthRecordsTableIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
@@ -143,6 +144,70 @@ public static class DbInitializer
             );
             CREATE INDEX IF NOT EXISTS "IX_RemoteSessions_DeviceId" ON "RemoteSessions" ("DeviceId");
             CREATE INDEX IF NOT EXISTS "IX_RemoteSessions_TenantId_DeviceId_StartedAtUtc" ON "RemoteSessions" ("TenantId", "DeviceId", "StartedAtUtc");
+            """, ct);
+    }
+
+    private static async Task EnsureDiskHealthRecordsTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "DiskHealthRecords" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DiskHealthRecords" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "CompanyId" TEXT NOT NULL,
+                "DiskIndex" INTEGER NOT NULL,
+                "DevicePath" TEXT NOT NULL,
+                "Model" TEXT NOT NULL,
+                "SerialNumber" TEXT NULL,
+                "FirmwareVersion" TEXT NULL,
+                "InterfaceType" TEXT NOT NULL,
+                "MediaType" TEXT NOT NULL,
+                "CapacityBytes" INTEGER NULL,
+                "HealthScore" INTEGER NOT NULL,
+                "RiskLevel" INTEGER NOT NULL,
+                "PredictFailure" INTEGER NOT NULL,
+                "EstimatedRemainingLifePercent" REAL NULL,
+                "EstimatedFailureSummary" TEXT NOT NULL,
+                "ReallocatedSectorCount" INTEGER NULL,
+                "CurrentPendingSectorCount" INTEGER NULL,
+                "OfflineUncorrectableCount" INTEGER NULL,
+                "ReallocatedEventCount" INTEGER NULL,
+                "MediaAndDataIntegrityErrors" INTEGER NULL,
+                "ReadErrorRateRaw" INTEGER NULL,
+                "ReadErrorsTotal" INTEGER NULL,
+                "ReadErrorsUncorrected" INTEGER NULL,
+                "WriteErrorsTotal" INTEGER NULL,
+                "WriteErrorsUncorrected" INTEGER NULL,
+                "CrcErrorCount" INTEGER NULL,
+                "ReadLatencyMaxMs" REAL NULL,
+                "WriteLatencyMaxMs" REAL NULL,
+                "TemperatureC" REAL NULL,
+                "PowerOnHours" INTEGER NULL,
+                "PowerCycleCount" INTEGER NULL,
+                "WearPercentage" REAL NULL,
+                "AvailableSparePercent" REAL NULL,
+                "AvailableSpareThresholdPercent" REAL NULL,
+                "NvmeCriticalWarning" INTEGER NULL,
+                "UnsafeShutdowns" INTEGER NULL,
+                "TotalBytesRead" INTEGER NULL,
+                "TotalBytesWritten" INTEGER NULL,
+                "BitLockerStatus" TEXT NOT NULL,
+                "EncryptionMethod" TEXT NULL,
+                "SmartSupported" INTEGER NOT NULL,
+                "SmartAccessLimitation" TEXT NULL,
+                "DataSource" TEXT NULL,
+                "RawSmartAttributesJson" TEXT NULL,
+                "CollectedAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_DiskHealthRecords_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_DiskHealthRecords_DeviceId" ON "DiskHealthRecords" ("DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_DiskHealthRecords_TenantId_DeviceId_DiskIndex" ON "DiskHealthRecords" ("TenantId", "DeviceId", "DiskIndex");
             """, ct);
     }
 }

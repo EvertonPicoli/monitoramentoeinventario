@@ -1,6 +1,8 @@
 using InfraWatch.Api.Data;
+using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Security;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -121,6 +123,43 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
             })
             .ToList();
 
+        var diskRecords = deviceIds.Count == 0
+            ? new List<DiskHealthRecord>()
+            : await db.DiskHealthRecords
+                .Where(d => deviceIds.Contains(d.DeviceId))
+                .ToListAsync(ct);
+
+        var protectedBitLockerDisks = diskRecords.Count(d => DiskHealthRecord.IsBitLockerProtected(d.BitLockerStatus));
+        var worstDisks = diskRecords
+            .OrderBy(d => d.HealthScore)
+            .ThenByDescending(d => d.RiskLevel)
+            .Take(6)
+            .Select(d => new
+            {
+                d.Id,
+                d.DeviceId,
+                DeviceHostname = deviceHostMap.TryGetValue(d.DeviceId, out var h) ? h : null,
+                d.Model,
+                d.MediaType,
+                d.InterfaceType,
+                d.HealthScore,
+                d.RiskLevel,
+                d.PredictFailure,
+                d.EstimatedRemainingLifePercent,
+                d.EstimatedFailureSummary,
+                d.ReallocatedSectorCount,
+                d.CurrentPendingSectorCount,
+                d.OfflineUncorrectableCount,
+                d.MediaAndDataIntegrityErrors,
+                d.ReadErrorsUncorrected,
+                d.WriteErrorsUncorrected,
+                d.TemperatureC,
+                d.WearPercentage,
+                d.BitLockerStatus,
+                d.CollectedAtUtc
+            })
+            .ToList();
+
         return Ok(new
         {
             GeneratedAtUtc = now,
@@ -174,7 +213,20 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 }),
             OsDistribution = osDistribution,
             HealthTrend = healthTrend,
-            RecentIncidents = recentIncidents
+            RecentIncidents = recentIncidents,
+            StorageHealth = new
+            {
+                TotalDisks = diskRecords.Count,
+                HealthyDisks = diskRecords.Count(d => d.RiskLevel == DiskHealthRiskLevel.Healthy),
+                AttentionDisks = diskRecords.Count(d => d.RiskLevel == DiskHealthRiskLevel.Attention),
+                WarningDisks = diskRecords.Count(d => d.RiskLevel == DiskHealthRiskLevel.Warning),
+                CriticalDisks = diskRecords.Count(d => d.RiskLevel == DiskHealthRiskLevel.Critical),
+                TotalBadBlocks = diskRecords.Sum(d => d.TotalBadBlocks()),
+                TotalReadWriteErrors = diskRecords.Sum(d => d.TotalReadWriteErrors()),
+                ProtectedBitLockerDisks = protectedBitLockerDisks,
+                UnprotectedBitLockerDisks = diskRecords.Count - protectedBitLockerDisks,
+                WorstDisks = worstDisks
+            }
         });
     }
 }

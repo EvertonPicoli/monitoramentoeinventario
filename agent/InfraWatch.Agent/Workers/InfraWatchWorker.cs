@@ -58,7 +58,7 @@ public sealed class InfraWatchWorker : BackgroundService
             return;
         }
 
-        // Inventário inicial logo após subir o serviço
+        // Inventário inicial e saúde de discos logo após subir o serviço
         try
         {
             await _orchestrator.CollectAndEnqueueInventoryAsync(identity, "ServiceStartup", includeSoftware: true, stoppingToken);
@@ -66,6 +66,15 @@ public sealed class InfraWatchWorker : BackgroundService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Falha na coleta inicial de inventário.");
+        }
+
+        try
+        {
+            await _orchestrator.CollectAndEnqueueDiskHealthAsync(identity, stoppingToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha na coleta inicial de saúde de discos.");
         }
 
         // Timers independentes por tipo de coleta
@@ -96,7 +105,10 @@ public sealed class InfraWatchWorker : BackgroundService
                 ct => _orchestrator.SyncConfigurationAsync(identity, ct), stoppingToken),
 
             RunPeriodicLoopAsync("Diagnostics", () => TimeSpan.FromMinutes(Math.Max(10, _options.DiagnosticsIntervalMinutes)),
-                ct => _orchestrator.SendDiagnosticsAsync(identity, ct), stoppingToken)
+                ct => _orchestrator.SendDiagnosticsAsync(identity, ct), stoppingToken),
+
+            RunPeriodicLoopAsync("DiskHealth", () => TimeSpan.FromMinutes(Math.Max(1, _options.DiskHealthIntervalMinutes)),
+                ct => _orchestrator.CollectAndEnqueueDiskHealthAsync(identity, ct), stoppingToken)
         };
 
         await Task.WhenAll(loops);

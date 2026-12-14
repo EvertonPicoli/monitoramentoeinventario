@@ -1,3 +1,4 @@
+using System.Text.Json;
 using InfraWatch.Api.Data;
 using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Dtos;
@@ -5,6 +6,7 @@ using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Api;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -321,6 +323,83 @@ public sealed class DevicesController(
         if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var backups = await db.BackupJobRecords.Where(b => b.DeviceId == id).OrderByDescending(b => b.LastRunUtc).ToListAsync(ct);
         return Ok(backups);
+    }
+
+    [HttpGet("{id:guid}/disk-health")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetDiskHealth(Guid id, CancellationToken ct)
+    {
+        if (!await DeviceInScopeAsync(id, ct)) return NotFound();
+
+        var records = await db.DiskHealthRecords
+            .Where(d => d.DeviceId == id)
+            .OrderBy(d => d.DiskIndex)
+            .ToListAsync(ct);
+
+        var result = records.Select(d => new
+        {
+            d.Id,
+            d.DeviceId,
+            d.CompanyId,
+            d.DiskIndex,
+            d.DevicePath,
+            d.Model,
+            d.SerialNumber,
+            d.FirmwareVersion,
+            d.InterfaceType,
+            d.MediaType,
+            d.CapacityBytes,
+            d.HealthScore,
+            d.RiskLevel,
+            d.PredictFailure,
+            d.EstimatedRemainingLifePercent,
+            d.EstimatedFailureSummary,
+            d.ReallocatedSectorCount,
+            d.CurrentPendingSectorCount,
+            d.OfflineUncorrectableCount,
+            d.ReallocatedEventCount,
+            d.MediaAndDataIntegrityErrors,
+            d.ReadErrorRateRaw,
+            d.ReadErrorsTotal,
+            d.ReadErrorsUncorrected,
+            d.WriteErrorsTotal,
+            d.WriteErrorsUncorrected,
+            d.CrcErrorCount,
+            d.ReadLatencyMaxMs,
+            d.WriteLatencyMaxMs,
+            d.TemperatureC,
+            d.PowerOnHours,
+            d.PowerCycleCount,
+            d.WearPercentage,
+            d.AvailableSparePercent,
+            d.AvailableSpareThresholdPercent,
+            d.NvmeCriticalWarning,
+            d.UnsafeShutdowns,
+            d.TotalBytesRead,
+            d.TotalBytesWritten,
+            d.BitLockerStatus,
+            d.EncryptionMethod,
+            d.SmartSupported,
+            d.SmartAccessLimitation,
+            d.DataSource,
+            RawSmartAttributes = DeserializeSmartAttributes(d.RawSmartAttributesJson),
+            d.CollectedAtUtc
+        });
+
+        return Ok(result);
+    }
+
+    private static List<DiskSmartAttributeDto> DeserializeSmartAttributes(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<DiskSmartAttributeDto>>(json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     [HttpGet("{id:guid}/diagnostics")]

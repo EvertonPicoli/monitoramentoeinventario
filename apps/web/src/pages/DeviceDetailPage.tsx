@@ -35,11 +35,13 @@ import {
 } from '@/components/ui/StatusBadge';
 import { EChart } from '@/components/ui/EChart';
 import { QrCodeSvg } from '@/components/ui/QrCodeSvg';
+import { DiskHealthPanel } from '@/components/storage/DiskHealthPanel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
   DeviceDetail,
   DeviceDetailEnvelope,
   DeviceEventItem,
+  DiskHealthItem,
   HardwareChangeItem,
   HardwareComponentItem,
   MonitoringProfile,
@@ -334,6 +336,18 @@ export function DeviceDetailPage() {
       return Array.isArray(res) ? res : [];
     },
     enabled: Boolean(id) && activeTab === 'diagnostics',
+  });
+
+  const diskHealthQuery = useQuery({
+    queryKey: ['device-disk-health', id],
+    queryFn: async (): Promise<DiskHealthItem[]> => {
+      const res = await api.get<
+        DiskHealthItem[] | { items?: DiskHealthItem[]; disks?: DiskHealthItem[] }
+      >(`/api/v1/devices/${id}/disk-health`);
+      if (Array.isArray(res)) return res;
+      return res?.items ?? res?.disks ?? [];
+    },
+    enabled: Boolean(id) && activeTab === 'storage',
   });
 
   const remoteOnlineQuery = useQuery({
@@ -884,6 +898,14 @@ export function DeviceDetailPage() {
               <h2 className="mb-2 text-sm font-semibold">Série Temporal — Memória ({period})</h2>
               <EChart option={buildTimeSeriesOption('Memória', memoryPoints, memorySensor?.unit || '%', '#10b981')} height={260} />
             </div>
+          )}
+          {activeTab === 'storage' && (
+            <DiskHealthPanel
+              disks={diskHealthQuery.data ?? []}
+              isLoading={diskHealthQuery.isLoading}
+              isError={diskHealthQuery.isError}
+              onRetry={() => void diskHealthQuery.refetch()}
+            />
           )}
           {renderSensorTable(filteredSensorsByTab)}
         </div>

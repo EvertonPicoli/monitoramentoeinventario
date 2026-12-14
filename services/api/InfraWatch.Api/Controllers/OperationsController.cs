@@ -1,9 +1,11 @@
+using System.Text.Json;
 using InfraWatch.Api.Data;
 using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Dtos;
 using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -388,5 +390,111 @@ public sealed class OperationsController(
             .ToListAsync(ct);
 
         return Ok(items);
+    }
+
+    [HttpGet("disks/health")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> ListDiskHealth(
+        [FromQuery] Guid? companyId,
+        [FromQuery] DiskHealthRiskLevel? riskLevel,
+        CancellationToken ct = default)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.DiskHealthRecords.Include(d => d.Device).AsQueryable();
+
+        if (scopedCompanyId.HasValue)
+            query = query.Where(d => d.CompanyId == scopedCompanyId.Value && (d.Device == null || d.Device.CompanyId == scopedCompanyId.Value));
+        if (companyId.HasValue)
+            query = query.Where(d => d.CompanyId == companyId.Value && (d.Device == null || d.Device.CompanyId == companyId.Value));
+        if (riskLevel.HasValue)
+            query = query.Where(d => d.RiskLevel == riskLevel.Value);
+
+        var records = await query
+            .OrderByDescending(d => d.RiskLevel)
+            .ThenBy(d => d.HealthScore)
+            .ThenBy(d => d.DiskIndex)
+            .ToListAsync(ct);
+
+        var protectedBitLockerCount = records.Count(d => DiskHealthRecord.IsBitLockerProtected(d.BitLockerStatus));
+        var unprotectedBitLockerCount = records.Count - protectedBitLockerCount;
+
+        var disks = records.Select(d => new
+        {
+            d.Id,
+            d.DeviceId,
+            DeviceHostname = d.Device?.Hostname,
+            d.CompanyId,
+            d.DiskIndex,
+            d.DevicePath,
+            d.Model,
+            d.SerialNumber,
+            d.FirmwareVersion,
+            d.InterfaceType,
+            d.MediaType,
+            d.CapacityBytes,
+            d.HealthScore,
+            d.RiskLevel,
+            d.PredictFailure,
+            d.EstimatedRemainingLifePercent,
+            d.EstimatedFailureSummary,
+            d.ReallocatedSectorCount,
+            d.CurrentPendingSectorCount,
+            d.OfflineUncorrectableCount,
+            d.ReallocatedEventCount,
+            d.MediaAndDataIntegrityErrors,
+            d.ReadErrorRateRaw,
+            d.ReadErrorsTotal,
+            d.ReadErrorsUncorrected,
+            d.WriteErrorsTotal,
+            d.WriteErrorsUncorrected,
+            d.CrcErrorCount,
+            d.ReadLatencyMaxMs,
+            d.WriteLatencyMaxMs,
+            d.TemperatureC,
+            d.PowerOnHours,
+            d.PowerCycleCount,
+            d.WearPercentage,
+            d.AvailableSparePercent,
+            d.AvailableSpareThresholdPercent,
+            d.NvmeCriticalWarning,
+            d.UnsafeShutdowns,
+            d.TotalBytesRead,
+            d.TotalBytesWritten,
+            d.BitLockerStatus,
+            d.EncryptionMethod,
+            d.SmartSupported,
+            d.SmartAccessLimitation,
+            d.DataSource,
+            RawSmartAttributes = DeserializeSmartAttributes(d.RawSmartAttributesJson),
+            d.CollectedAtUtc
+        }).ToList();
+
+        return Ok(new
+        {
+            TotalDisks = records.Count,
+            HealthyCount = records.Count(d => d.RiskLevel == DiskHealthRiskLevel.Healthy),
+            AttentionCount = records.Count(d => d.RiskLevel == DiskHealthRiskLevel.Attention),
+            WarningCount = records.Count(d => d.RiskLevel == DiskHealthRiskLevel.Warning),
+            CriticalCount = records.Count(d => d.RiskLevel == DiskHealthRiskLevel.Critical),
+            UnknownCount = records.Count(d => d.RiskLevel == DiskHealthRiskLevel.Unknown),
+            TotalBadBlocks = records.Sum(d => d.TotalBadBlocks()),
+            TotalReadWriteErrors = records.Sum(d => d.TotalReadWriteErrors()),
+            ProtectedBitLockerCount = protectedBitLockerCount,
+            UnprotectedBitLockerCount = unprotectedBitLockerCount,
+            Disks = disks
+        });
+    }
+
+    private static List<DiskSmartAttributeDto> DeserializeSmartAttributes(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<DiskSmartAttributeDto>>(json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
     }
 }

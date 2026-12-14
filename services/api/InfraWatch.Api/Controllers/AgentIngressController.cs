@@ -6,6 +6,7 @@ using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -526,6 +527,134 @@ public sealed class AgentIngressController(
 
         await db.SaveChangesAsync(ct);
         return Ok(new { accepted = true, eventsIngested = request.Events.Count });
+    }
+
+    [HttpPost("disk-health")]
+    [AgentAuth]
+    public async Task<IActionResult> IngestDiskHealth([FromBody] DiskHealthBatchRequest request, CancellationToken ct)
+    {
+        if (request.BatchId == Guid.Empty)
+            throw new DomainException("INVALID_BATCH_ID", "BatchId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
+
+        var agent = CurrentAgent;
+        if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "disk-health", ct))
+            return Ok(new { accepted = true, deduplicated = true });
+
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var existingDisks = await db.DiskHealthRecords
+            .Where(d => d.DeviceId == device.Id)
+            .ToListAsync(ct);
+
+        var processedDisks = new List<DiskHealthRecord>();
+
+        foreach (var dto in request.Disks)
+        {
+            var normalizedSerial = string.IsNullOrWhiteSpace(dto.SerialNumber) ? null : dto.SerialNumber.Trim();
+
+            DiskHealthRecord? record = null;
+            if (!string.IsNullOrEmpty(normalizedSerial))
+            {
+                record = existingDisks.FirstOrDefault(x =>
+                    !string.IsNullOrWhiteSpace(x.SerialNumber) &&
+                    string.Equals(x.SerialNumber.Trim(), normalizedSerial, StringComparison.OrdinalIgnoreCase));
+            }
+
+            record ??= existingDisks.FirstOrDefault(x => x.DiskIndex == dto.DiskIndex);
+
+            if (record is null)
+            {
+                record = new DiskHealthRecord
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    CompanyId = device.CompanyId,
+                    DiskIndex = dto.DiskIndex
+                };
+                db.DiskHealthRecords.Add(record);
+                existingDisks.Add(record);
+            }
+
+            record.CompanyId = device.CompanyId;
+            record.DiskIndex = dto.DiskIndex;
+            record.DevicePath = Truncate(dto.DevicePath, 200) ?? string.Empty;
+            record.Model = Truncate(dto.Model, 240) ?? string.Empty;
+            record.SerialNumber = Truncate(normalizedSerial, 160);
+            record.FirmwareVersion = Truncate(dto.FirmwareVersion, 100);
+            record.InterfaceType = Truncate(dto.InterfaceType, 64) ?? "Unknown";
+            record.MediaType = Truncate(dto.MediaType, 64) ?? "Unknown";
+            record.CapacityBytes = dto.CapacityBytes;
+
+            record.HealthScore = Math.Clamp(dto.HealthScore, 0, 100);
+            record.RiskLevel = dto.RiskLevel;
+            record.PredictFailure = dto.PredictFailure;
+            record.EstimatedRemainingLifePercent = dto.EstimatedRemainingLifePercent;
+            record.EstimatedFailureSummary = Truncate(dto.EstimatedFailureSummary, 500) ?? string.Empty;
+
+            record.ReallocatedSectorCount = dto.ReallocatedSectorCount;
+            record.CurrentPendingSectorCount = dto.CurrentPendingSectorCount;
+            record.OfflineUncorrectableCount = dto.OfflineUncorrectableCount;
+            record.ReallocatedEventCount = dto.ReallocatedEventCount;
+            record.MediaAndDataIntegrityErrors = dto.MediaAndDataIntegrityErrors;
+
+            record.ReadErrorRateRaw = dto.ReadErrorRateRaw;
+            record.ReadErrorsTotal = dto.ReadErrorsTotal;
+            record.ReadErrorsUncorrected = dto.ReadErrorsUncorrected;
+            record.WriteErrorsTotal = dto.WriteErrorsTotal;
+            record.WriteErrorsUncorrected = dto.WriteErrorsUncorrected;
+            record.CrcErrorCount = dto.CrcErrorCount;
+            record.ReadLatencyMaxMs = dto.ReadLatencyMaxMs;
+            record.WriteLatencyMaxMs = dto.WriteLatencyMaxMs;
+
+            record.TemperatureC = dto.TemperatureC;
+            record.PowerOnHours = dto.PowerOnHours;
+            record.PowerCycleCount = dto.PowerCycleCount;
+            record.WearPercentage = dto.WearPercentage;
+            record.AvailableSparePercent = dto.AvailableSparePercent;
+            record.AvailableSpareThresholdPercent = dto.AvailableSpareThresholdPercent;
+            record.NvmeCriticalWarning = dto.NvmeCriticalWarning;
+            record.UnsafeShutdowns = dto.UnsafeShutdowns;
+            record.TotalBytesRead = dto.TotalBytesRead;
+            record.TotalBytesWritten = dto.TotalBytesWritten;
+
+            record.BitLockerStatus = Truncate(dto.BitLockerStatus, 64) ?? "Unknown";
+            record.EncryptionMethod = Truncate(dto.EncryptionMethod, 120);
+            record.SmartSupported = dto.SmartSupported;
+            record.SmartAccessLimitation = Truncate(dto.SmartAccessLimitation, 500);
+            record.DataSource = Truncate(dto.DataSource, 120);
+            record.RawSmartAttributesJson = dto.RawSmartAttributes.Count > 0
+                ? JsonSerializer.Serialize(dto.RawSmartAttributes)
+                : null;
+            record.CollectedAtUtc = dto.CollectedAtUtc == default ? request.CollectedAtUtc : dto.CollectedAtUtc;
+
+            processedDisks.Add(record);
+        }
+
+        device.LastSeenAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        await alertEngine.EvaluateDiskHealthAsync(device, processedDisks, ct);
+
+        var payload = new
+        {
+            DeviceId = device.Id,
+            Type = "disk-health",
+            DisksCount = processedDisks.Count,
+            ReceivedAtUtc = DateTimeOffset.UtcNow
+        };
+        var deviceGroup = TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id);
+        await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryReceived", payload, ct);
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId)).SendAsync("TelemetryReceived", payload, ct);
+
+        return Ok(new { accepted = true, disksIngested = processedDisks.Count });
+    }
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length > maxLength ? trimmed[..maxLength] : trimmed;
     }
 
     [HttpGet("configuration")]

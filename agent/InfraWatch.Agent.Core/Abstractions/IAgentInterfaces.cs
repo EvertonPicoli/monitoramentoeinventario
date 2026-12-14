@@ -1,5 +1,6 @@
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Agent;
+using InfraWatch.Contracts.Storage;
 
 namespace InfraWatch.Agent.Core.Abstractions;
 
@@ -42,6 +43,11 @@ public interface IBackupAdapter
     Task<IReadOnlyList<BackupJobStatusDto>> CollectAsync(CancellationToken cancellationToken = default);
 }
 
+public interface IDiskHealthCollector
+{
+    Task<IReadOnlyList<DiskHealthSnapshotDto>> CollectDiskHealthAsync(CancellationToken cancellationToken = default);
+}
+
 public interface IAgentStorage : IDisposable
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
@@ -80,6 +86,7 @@ public interface IAgentTransport
     Task SendEventsAsync(AgentIdentity identity, EventsBatchRequest request, CancellationToken cancellationToken = default);
     Task<AgentConfigurationResponse> GetConfigurationAsync(AgentIdentity identity, CancellationToken cancellationToken = default);
     Task SendDiagnosticsAsync(AgentIdentity identity, AgentDiagnosticsRequest request, CancellationToken cancellationToken = default);
+    Task SendDiskHealthAsync(DiskHealthBatchRequest request, AgentIdentity identity, CancellationToken cancellationToken = default);
     Task SendUpdateStatusAsync(AgentIdentity identity, AgentUpdateStatusRequest request, CancellationToken cancellationToken = default);
     Task<bool> CheckConnectivityAsync(CancellationToken cancellationToken = default);
 }

@@ -228,6 +228,7 @@ export interface DashboardSummary {
     occurredAtUtc?: string;
     openedAtUtc?: string;
   }>;
+  storageHealth?: StorageHealthSummary;
 }
 
 export interface Company {
@@ -881,4 +882,106 @@ export interface RemoteDeviceAvailability {
   isRemoteOnline: boolean;
   connectedAtUtc?: string | null;
   activeSessionsCount: number;
+}
+
+// ============================================================================
+// Saúde de Discos (SMART, Bad Blocks, Leitura/Gravação, Predição e BitLocker)
+// ============================================================================
+
+export type DiskHealthRiskLevel = 'Unknown' | 'Healthy' | 'Attention' | 'Warning' | 'Critical';
+
+export interface DiskSmartAttribute {
+  id: number;
+  hexId?: string;
+  name: string;
+  currentValue: number;
+  worstValue: number;
+  threshold: number;
+  rawValue: number;
+  isCritical: boolean;
+}
+
+export interface DiskHealthItem {
+  id?: string;
+  deviceId: string;
+  deviceHostname?: string | null;
+  companyName?: string | null;
+  diskIndex: number;
+  devicePath?: string | null;
+  model: string;
+  serialNumber?: string | null;
+  firmwareVersion?: string | null;
+  interfaceType?: string | null;
+  mediaType?: string | null;
+  capacityBytes?: number | null;
+
+  // Saúde Geral e Predição de Falha
+  healthScore: number;
+  riskLevel: DiskHealthRiskLevel;
+  predictFailure: boolean;
+  estimatedRemainingLifePercent?: number | null;
+  estimatedFailureSummary?: string | null;
+
+  // Nível de Bad Blocks & Integridade de Setores
+  reallocatedSectorCount?: number | null;
+  currentPendingSectorCount?: number | null;
+  offlineUncorrectableCount?: number | null;
+  reallocatedEventCount?: number | null;
+  mediaAndDataIntegrityErrors?: number | null;
+
+  // Nível de Leitura, Gravação e Interface
+  readErrorRateRaw?: number | null;
+  readErrorsTotal?: number | null;
+  readErrorsUncorrected?: number | null;
+  writeErrorsTotal?: number | null;
+  writeErrorsUncorrected?: number | null;
+  crcErrorCount?: number | null;
+  readLatencyMaxMs?: number | null;
+  writeLatencyMaxMs?: number | null;
+
+  // Desgaste, Temperatura e Uso
+  temperatureC?: number | null;
+  powerOnHours?: number | null;
+  powerCycleCount?: number | null;
+  wearPercentage?: number | null;
+  availableSparePercent?: number | null;
+  availableSpareThresholdPercent?: number | null;
+  nvmeCriticalWarning?: number | null;
+  unsafeShutdowns?: number | null;
+  totalBytesRead?: number | null;
+  totalBytesWritten?: number | null;
+
+  // Nível de Segurança do Disco
+  bitLockerStatus?: string | null;
+  encryptionMethod?: string | null;
+  smartSupported?: boolean;
+  smartAccessLimitation?: string | null;
+  dataSource?: string | null;
+
+  rawSmartAttributes?: DiskSmartAttribute[] | null;
+  collectedAtUtc?: string | null;
+  updatedAtUtc?: string | null;
+}
+
+export interface StorageHealthSummary {
+  totalDisks: number;
+  healthyDisks: number;
+  attentionDisks: number;
+  warningDisks: number;
+  criticalDisks: number;
+  unknownDisks?: number;
+  disksAtRisk?: number;
+  disksWithBadBlocks?: number;
+  totalBadBlocks?: number;
+  totalReallocatedSectors?: number;
+  totalPendingSectors?: number;
+  totalUncorrectableSectors?: number;
+  disksWithReadWriteErrors?: number;
+  totalReadWriteErrors?: number;
+  totalReadErrorsUncorrected?: number;
+  totalWriteErrorsUncorrected?: number;
+  encryptedDisks?: number;
+  unencryptedDisks?: number;
+  averageHealthScore?: number | null;
+  worstDisks?: DiskHealthItem[];
 }

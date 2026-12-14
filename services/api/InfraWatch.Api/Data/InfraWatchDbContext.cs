@@ -89,6 +89,9 @@ public sealed class InfraWatchDbContext : DbContext
     // Acesso Remoto Gráfico
     public DbSet<RemoteSession> RemoteSessions => Set<RemoteSession>();
 
+    // Saúde de Discos (SMART / Bad Blocks / BitLocker)
+    public DbSet<DiskHealthRecord> DiskHealthRecords => Set<DiskHealthRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -147,6 +150,7 @@ public sealed class InfraWatchDbContext : DbContext
         modelBuilder.Entity<SystemSetting>().HasIndex(x => new { x.TenantId, x.Key }).IsUnique();
         modelBuilder.Entity<AgentVersion>().HasIndex(x => x.Version).IsUnique();
         modelBuilder.Entity<RemoteSession>().HasIndex(x => new { x.TenantId, x.DeviceId, x.StartedAtUtc });
+        modelBuilder.Entity<DiskHealthRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.DiskIndex });
 
         // Global Query Filters para isolamento rigoroso de Multi-Tenancy
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
