@@ -112,10 +112,38 @@ public sealed class LocalDiagnosticsRunner
         var warnings = new List<string>();
         var providerReports = new List<ProviderDiagnosticsDto>();
 
-        await _storage.InitializeAsync(cancellationToken);
-        var queueStats = await _storage.GetStatsAsync(cancellationToken);
-        var identity = await _credentialStore.LoadAsync(cancellationToken);
-        var reachable = await _transport.CheckConnectivityAsync(cancellationToken);
+        QueueStats queueStats;
+        try
+        {
+            await _storage.InitializeAsync(cancellationToken);
+            queueStats = await _storage.GetStatsAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            queueStats = new QueueStats();
+            warnings.Add($"Fila offline SQLite inacessível sem privilégios administrativos ({ex.Message}).");
+        }
+
+        AgentIdentity? identity = null;
+        try
+        {
+            identity = await _credentialStore.LoadAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Identidade criptografada (DPAPI) protegida — execute como Administrador para inspecionar ({ex.Message}).");
+        }
+
+        bool reachable;
+        try
+        {
+            reachable = await _transport.CheckConnectivityAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            reachable = false;
+            warnings.Add($"Falha ao testar conectividade com o servidor ({ex.Message}).");
+        }
 
         // Coleta sensores
         foreach (var provider in _sensorProviders)

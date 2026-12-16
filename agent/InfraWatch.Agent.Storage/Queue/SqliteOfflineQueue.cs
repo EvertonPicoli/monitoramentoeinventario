@@ -24,7 +24,14 @@ public sealed class SqliteOfflineQueue : IAgentStorage
     {
         _options = options.Value;
         _logger = logger;
-        Directory.CreateDirectory(_options.DataDirectory);
+        try
+        {
+            Directory.CreateDirectory(_options.DataDirectory);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Diretório protegido (ex.: diagnóstico local sem elevação)
+        }
         _dbPath = Path.Combine(_options.DataDirectory, "offline-queue.db");
         _connectionString = new SqliteConnectionStringBuilder
         {
