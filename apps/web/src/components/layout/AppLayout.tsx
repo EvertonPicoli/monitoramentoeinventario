@@ -6,6 +6,7 @@ import {
   AppWindow,
   ArrowRight,
   Bell,
+  BrainCircuit,
   Building2,
   ChevronLeft,
   ChevronRight,
@@ -66,6 +67,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Chamados', to: '/tickets', icon: Headset },
       { label: 'Eventos', to: '/events', icon: ScrollText },
       { label: 'Diagnósticos', to: '/diagnostics', icon: Stethoscope },
+      { label: 'IA & Aprendizado', to: '/ai-knowledge', icon: BrainCircuit },
     ],
   },
   {

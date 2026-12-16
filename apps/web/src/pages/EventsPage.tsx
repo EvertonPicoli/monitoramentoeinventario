@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  Ban,
+  BrainCircuit,
   Check,
   CheckCircle2,
   Copy,
@@ -15,6 +17,7 @@ import {
   Monitor,
   MonitorPlay,
   RefreshCw,
+  Save,
   ScrollText,
   Search,
   ServerCrash,
@@ -23,7 +26,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn, formatDateTime, formatRelativeTime } from '@/lib/format';
 import { KpiCard } from '@/components/ui/KpiCard';
@@ -35,6 +38,7 @@ import type {
   DeviceSummary,
   EventAnalysisResponse,
   EventFailurePattern,
+  RecordAiFeedbackRequest,
 } from '@/types/api';
 
 type EventPeriod = '24h' | '7d' | '30d' | 'all';
@@ -177,6 +181,7 @@ function parseSearchTerm(rawSearch: string): {
 
 export function EventsPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { selectedCompanyId } = useAuth();
 
   const [search, setSearch] = useState('');
@@ -187,6 +192,24 @@ export function EventsPage() {
   const [period, setPeriod] = useState<EventPeriod>('all');
   const [selectedEvent, setSelectedEvent] = useState<DeviceEventItem | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
+
+  // Estado — Feedback para a IA Própria no modal do evento
+  const [showSolutionForm, setShowSolutionForm] = useState(false);
+  const [aiRootCause, setAiRootCause] = useState('');
+  const [aiResolution, setAiResolution] = useState('');
+  const [aiFeedbackStatus, setAiFeedbackStatus] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const aiFeedbackMutation = useMutation({
+    mutationFn: (payload: RecordAiFeedbackRequest) =>
+      api.post<unknown>('/api/v1/ai/feedback', payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['ai-cases'] });
+      void queryClient.invalidateQueries({ queryKey: ['ai-overview'] });
+    },
+  });
 
   const parsedSearch = useMemo(() => parseSearchTerm(search), [search]);
 
@@ -330,9 +353,98 @@ export function EventsPage() {
     }
   };
 
+  const resetAiFeedbackState = () => {
+    setShowSolutionForm(false);
+    setAiRootCause('');
+    setAiResolution('');
+    setAiFeedbackStatus(null);
+  };
+
   const openModal = (ev: DeviceEventItem) => {
     setCopiedMessage(false);
+    resetAiFeedbackState();
     setSelectedEvent(ev);
+  };
+
+  const closeModal = () => {
+    resetAiFeedbackState();
+    setSelectedEvent(null);
+  };
+
+  const handleSaveAiSolution = async (ev: DeviceEventItem) => {
+    if (!aiRootCause.trim() && !aiResolution.trim()) {
+      setAiFeedbackStatus({
+        tone: 'error',
+        message: 'Informe ao menos a Causa Raiz ou a Solução Aplicada.',
+      });
+      return;
+    }
+
+    setAiFeedbackStatus(null);
+    try {
+      await aiFeedbackMutation.mutateAsync({
+        deviceId: ev.deviceId,
+        sourceType: 'Event',
+        entityType: 'DeviceEvent',
+        entityId: ev.id,
+        patternKey: `EVENT:${ev.source}:${ev.eventCode ?? 0}`,
+        title:
+          ev.analysisTitle ||
+          ev.title ||
+          `${ev.source}${ev.eventCode !== undefined && ev.eventCode !== null ? ` #${ev.eventCode}` : ''}`,
+        symptomsSummary: ev.message ? ev.message.slice(0, 1000) : undefined,
+        rootCause: aiRootCause.trim() || undefined,
+        resolutionSteps: aiResolution.trim() || undefined,
+        feedbackType: 'ConfirmedSolution',
+      });
+      setShowSolutionForm(false);
+      setAiRootCause('');
+      setAiResolution('');
+      setAiFeedbackStatus({
+        tone: 'success',
+        message: 'Solução salva na base de conhecimento da IA própria do InfraWatch.',
+      });
+    } catch (err) {
+      setAiFeedbackStatus({
+        tone: 'error',
+        message:
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível salvar a solução na base da IA.',
+      });
+    }
+  };
+
+  const handleMarkFalsePositive = async (ev: DeviceEventItem) => {
+    setAiFeedbackStatus(null);
+    try {
+      await aiFeedbackMutation.mutateAsync({
+        deviceId: ev.deviceId,
+        sourceType: 'Event',
+        entityType: 'DeviceEvent',
+        entityId: ev.id,
+        patternKey: `EVENT:${ev.source}:${ev.eventCode ?? 0}`,
+        title:
+          ev.analysisTitle ||
+          ev.title ||
+          `${ev.source}${ev.eventCode !== undefined && ev.eventCode !== null ? ` #${ev.eventCode}` : ''}`,
+        symptomsSummary: ev.message ? ev.message.slice(0, 1000) : undefined,
+        feedbackType: 'FalsePositive',
+      });
+      setShowSolutionForm(false);
+      setAiFeedbackStatus({
+        tone: 'success',
+        message: 'Evento marcado como Falso Positivo. A IA aprendeu que este padrão não é uma falha real.',
+      });
+    } catch (err) {
+      setAiFeedbackStatus({
+        tone: 'error',
+        message:
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível registrar o falso positivo na base da IA.',
+      });
+    }
   };
 
   const selectedSeverity = selectedEvent
@@ -779,7 +891,7 @@ export function EventsPage() {
       {/* Modal de Detalhe do Evento */}
       <Modal
         open={Boolean(selectedEvent)}
-        onClose={() => setSelectedEvent(null)}
+        onClose={closeModal}
         size="xl"
         title={
           selectedEvent?.analysisTitle ||
@@ -949,6 +1061,128 @@ export function EventsPage() {
               </pre>
             </div>
 
+            {/* Barra: Ensinar a IA Própria do InfraWatch */}
+            <div className="rounded-xl border border-brand-200/80 bg-brand-50/40 p-4 dark:border-brand-900/60 dark:bg-brand-950/20">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-600/10 text-brand-700 dark:bg-brand-500/20 dark:text-brand-400">
+                    <BrainCircuit className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-900 dark:text-white">
+                      Ensinar a IA Própria do InfraWatch
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Padrão:{' '}
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                        {`EVENT:${selectedEvent.source}:${selectedEvent.eventCode ?? 0}`}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSolutionForm((v) => !v);
+                      setAiFeedbackStatus(null);
+                    }}
+                    disabled={aiFeedbackMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-700 disabled:opacity-50"
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    <span>{showSolutionForm ? 'Ocultar Formulário' : 'Registrar Solução'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleMarkFalsePositive(selectedEvent)}
+                    disabled={aiFeedbackMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Ban className="h-3.5 w-3.5" />
+                    <span>Marcar Falso Positivo</span>
+                  </button>
+                </div>
+              </div>
+
+              {aiFeedbackStatus && (
+                <div
+                  className={cn(
+                    'mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
+                    aiFeedbackStatus.tone === 'success'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300'
+                  )}
+                >
+                  {aiFeedbackStatus.tone === 'success' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{aiFeedbackStatus.message}</span>
+                </div>
+              )}
+
+              {showSolutionForm && (
+                <div className="mt-3 space-y-3 border-t border-brand-200/70 pt-3 dark:border-brand-900/50">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="event-ai-rootcause" className="iw-label">
+                        Causa Raiz
+                      </label>
+                      <input
+                        id="event-ai-rootcause"
+                        type="text"
+                        value={aiRootCause}
+                        onChange={(e) => setAiRootCause(e.target.value)}
+                        placeholder="Ex.: Driver de rede corrompido após atualização"
+                        className="iw-input text-xs"
+                        disabled={aiFeedbackMutation.isPending}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="event-ai-resolution" className="iw-label">
+                        Solução Aplicada
+                      </label>
+                      <input
+                        id="event-ai-resolution"
+                        type="text"
+                        value={aiResolution}
+                        onChange={(e) => setAiResolution(e.target.value)}
+                        placeholder="Ex.: Reinstalado driver oficial versão 12.19 e reiniciado"
+                        className="iw-input text-xs"
+                        disabled={aiFeedbackMutation.isPending}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowSolutionForm(false)}
+                      disabled={aiFeedbackMutation.isPending}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveAiSolution(selectedEvent)}
+                      disabled={aiFeedbackMutation.isPending}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {aiFeedbackMutation.isPending ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>Salvar na Base da IA</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Botões Rápidos */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
@@ -956,7 +1190,7 @@ export function EventsPage() {
                   type="button"
                   onClick={() => {
                     const targetId = selectedEvent.deviceId;
-                    setSelectedEvent(null);
+                    closeModal();
                     navigate(`/devices/${targetId}`);
                   }}
                   className="iw-btn-primary"
@@ -968,7 +1202,7 @@ export function EventsPage() {
                   type="button"
                   onClick={() => {
                     const targetId = selectedEvent.deviceId;
-                    setSelectedEvent(null);
+                    closeModal();
                     navigate(`/devices/${targetId}/remote`);
                   }}
                   className="iw-btn-secondary"
@@ -980,7 +1214,7 @@ export function EventsPage() {
 
               <button
                 type="button"
-                onClick={() => setSelectedEvent(null)}
+                onClick={closeModal}
                 className="iw-btn-secondary"
               >
                 Fechar

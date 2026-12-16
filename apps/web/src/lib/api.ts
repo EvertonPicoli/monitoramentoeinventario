@@ -171,6 +171,8 @@ export const api = {
     apiRequest<T>(path, { ...options, method: 'PATCH', body }),
   delete: <T>(path: string, options?: RequestOptions) =>
     apiRequest<T>(path, { ...options, method: 'DELETE' }),
+  downloadFile: (path: string, filename: string, params?: RequestOptions['params']) =>
+    downloadFile(path, filename, params),
 };
 
 export async function downloadFile(

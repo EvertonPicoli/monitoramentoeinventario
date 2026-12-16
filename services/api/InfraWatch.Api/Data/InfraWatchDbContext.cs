@@ -96,6 +96,11 @@ public sealed class InfraWatchDbContext : DbContext
     public DbSet<SupportTicket> SupportTickets => Set<SupportTicket>();
     public DbSet<SupportTicketMessage> SupportTicketMessages => Set<SupportTicketMessage>();
 
+    // Motor de IA Própria, Base de Conhecimento e Baselines Estatísticos
+    public DbSet<KnowledgeCase> KnowledgeCases => Set<KnowledgeCase>();
+    public DbSet<DecisionFeedbackRecord> DecisionFeedbackRecords => Set<DecisionFeedbackRecord>();
+    public DbSet<DeviceTelemetryBaseline> DeviceTelemetryBaselines => Set<DeviceTelemetryBaseline>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -164,6 +169,22 @@ public sealed class InfraWatchDbContext : DbContext
             .HasOne(x => x.Ticket)
             .WithMany(x => x.Messages)
             .HasForeignKey(x => x.TicketId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<KnowledgeCase>().HasIndex(x => new { x.TenantId, x.PatternKey });
+        modelBuilder.Entity<KnowledgeCase>().HasIndex(x => new { x.TenantId, x.SourceType, x.ConfidenceScore });
+        modelBuilder.Entity<DecisionFeedbackRecord>().HasIndex(x => new { x.TenantId, x.KnowledgeCaseId, x.RecordedAtUtc });
+        modelBuilder.Entity<DecisionFeedbackRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.RecordedAtUtc });
+        modelBuilder.Entity<DecisionFeedbackRecord>()
+            .HasOne(x => x.KnowledgeCase)
+            .WithMany()
+            .HasForeignKey(x => x.KnowledgeCaseId)
+            .OnDelete(DeleteBehavior.SetNull);
+        modelBuilder.Entity<DeviceTelemetryBaseline>().HasIndex(x => new { x.TenantId, x.DeviceId, x.MetricKey }).IsUnique();
+        modelBuilder.Entity<DeviceTelemetryBaseline>()
+            .HasOne(x => x.Device)
+            .WithMany()
+            .HasForeignKey(x => x.DeviceId)
             .OnDelete(DeleteBehavior.Cascade);
 
         // Global Query Filters para isolamento rigoroso de Multi-Tenancy

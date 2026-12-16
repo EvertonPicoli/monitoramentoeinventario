@@ -12,6 +12,7 @@ import { AlertsPage } from '@/pages/AlertsPage';
 import { TicketsPage } from '@/pages/TicketsPage';
 import { EventsPage } from '@/pages/EventsPage';
 import { DiagnosticsPage } from '@/pages/DiagnosticsPage';
+import { AiKnowledgePage } from '@/pages/AiKnowledgePage';
 import { CompaniesPage } from '@/pages/CompaniesPage';
 import { SitesPage } from '@/pages/SitesPage';
 import { InventoryPage } from '@/pages/InventoryPage';
@@ -72,6 +73,7 @@ export function App() {
         <Route path="tickets" element={<TicketsPage />} />
         <Route path="events" element={<EventsPage />} />
         <Route path="diagnostics" element={<DiagnosticsPage />} />
+        <Route path="ai-knowledge" element={<AiKnowledgePage />} />
 
         {/* Patrimônio & Inventário */}
         <Route path="companies" element={<CompaniesPage />} />

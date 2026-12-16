@@ -1142,3 +1142,115 @@ export interface SupportTicketRealtimeAlert {
   messagePreview?: string;
   receivedAt: string;
 }
+
+// ============================================================================
+// IA & Aprendizado Próprio (alinhado a AiKnowledgeDtos.cs)
+// ============================================================================
+
+export type AiKnowledgeSourceType = 'Event' | 'Diagnostic' | 'Ticket' | 'DiskHealth' | 'Manual';
+
+export type AiFeedbackType = 'ConfirmedSolution' | 'FalsePositive' | 'Helpful' | 'NotHelpful';
+
+export type AiProviderType = 'None' | 'Ollama' | 'Gemini' | 'OpenAI' | 'Grok';
+
+export interface AiOverview {
+  totalCases: number;
+  confirmedSolutions: number;
+  falsePositivesLearned: number;
+  totalFeedbacks: number;
+  averageConfidence: number;
+  baselinesTracked: number;
+  provider: AiProviderType | string;
+  endpoint?: string | null;
+  model?: string | null;
+  hasApiKey: boolean;
+}
+
+export interface KnowledgeCaseItem {
+  id: string;
+  patternKey: string;
+  sourceType: AiKnowledgeSourceType | string;
+  title: string;
+  symptomsSummary: string;
+  rootCause?: string | null;
+  resolutionSteps?: string | null;
+  keywords?: string | null;
+  isFalsePositive: boolean;
+  confirmedCount: number;
+  rejectedCount: number;
+  confidenceScore: number;
+  timesSuggested?: number;
+  matchScore?: number;
+  createdByUserName?: string | null;
+  lastAppliedAtUtc?: string | null;
+  createdAtUtc?: string | null;
+  updatedAtUtc?: string | null;
+}
+
+export interface RecordAiFeedbackRequest {
+  knowledgeCaseId?: string | null;
+  patternKey?: string | null;
+  sourceType: AiKnowledgeSourceType | string;
+  entityType?: string | null;
+  entityId?: string | null;
+  deviceId?: string | null;
+  feedbackType: AiFeedbackType | string;
+  title?: string | null;
+  symptomsSummary?: string | null;
+  rootCause?: string | null;
+  resolutionSteps?: string | null;
+  keywords?: string | null;
+  notes?: string | null;
+}
+
+export interface BaselineAnomalyItem {
+  metricKey: string;
+  sensorName: string;
+  unit?: string | null;
+  currentValue: number;
+  meanValue: number;
+  stdDevValue: number;
+  upperThreshold: number;
+  deviationUnits: number;
+  sampleCount: number;
+  severity: AlertSeverity | string;
+  summary: string;
+}
+
+export interface AiDeviceContextSnapshot {
+  deviceId: string;
+  hostname: string;
+  operatingSystem: string;
+  status: string;
+  healthScore?: number | null;
+  cpuUsagePercent?: number | null;
+  memoryUsagePercent?: number | null;
+  highestDiskUsagePercent?: number | null;
+  pendingReboot: boolean;
+  validSensorsCount: number;
+  disksMonitoredCount: number;
+  recentEventsCount: number;
+  openAlertsCount: number;
+}
+
+export interface AiAnalyzeResponse {
+  deviceId: string;
+  hostname: string;
+  summary: string;
+  usedLlm: boolean;
+  provider: AiProviderType | string;
+  model?: string | null;
+  llmNote?: string | null;
+  context?: AiDeviceContextSnapshot;
+  anomalies: BaselineAnomalyItem[];
+  similarCases: KnowledgeCaseItem[];
+  recommendations?: string[];
+  generatedAtUtc: string;
+}
+
+export interface AiProviderConfigRequest {
+  provider: AiProviderType;
+  endpoint?: string | null;
+  model?: string | null;
+  apiKey?: string | null;
+}

@@ -73,6 +73,7 @@ public static class InfraWatchServiceCollectionExtensions
         services.AddScoped<InventoryApprovalService>();
         services.AddScoped<IAiDiagnosticProvider, SanitizedAiDiagnosticProvider>();
         services.AddScoped<DiagnosticAndHealthService>();
+        services.AddScoped<AiLearningService>();
         services.AddScoped<ReportExportService>();
         services.AddSingleton<IRemoteSessionRegistry, RemoteSessionRegistry>();
 

@@ -20,6 +20,7 @@ public static class DbInitializer
             await EnsureDiskHealthRecordsTableIfMissingAsync(db, ct);
             await EnsureAgentConfigurationsColumnsIfMissingAsync(db, ct);
             await EnsureSupportTicketTablesIfMissingAsync(db, ct);
+            await EnsureAiKnowledgeTablesIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
@@ -308,6 +309,77 @@ public static class DbInitializer
                 CONSTRAINT "FK_SupportTicketMessages_SupportTickets_TicketId" FOREIGN KEY ("TicketId") REFERENCES "SupportTickets" ("Id") ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS "IX_SupportTicketMessages_TicketId_SentAtUtc" ON "SupportTicketMessages" ("TicketId", "SentAtUtc");
+            """, ct);
+    }
+
+    private static async Task EnsureAiKnowledgeTablesIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "KnowledgeCases" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_KnowledgeCases" PRIMARY KEY,
+                "PatternKey" TEXT NOT NULL,
+                "SourceType" TEXT NOT NULL,
+                "Title" TEXT NOT NULL,
+                "SymptomsSummary" TEXT NOT NULL,
+                "RootCause" TEXT NULL,
+                "ResolutionSteps" TEXT NULL,
+                "Keywords" TEXT NULL,
+                "IsFalsePositive" INTEGER NOT NULL,
+                "ConfirmedCount" INTEGER NOT NULL,
+                "RejectedCount" INTEGER NOT NULL,
+                "ConfidenceScore" REAL NOT NULL,
+                "TimesSuggested" INTEGER NOT NULL,
+                "CreatedByUserName" TEXT NULL,
+                "LastAppliedAtUtc" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_KnowledgeCases_TenantId_PatternKey" ON "KnowledgeCases" ("TenantId", "PatternKey");
+            CREATE INDEX IF NOT EXISTS "IX_KnowledgeCases_TenantId_SourceType_ConfidenceScore" ON "KnowledgeCases" ("TenantId", "SourceType", "ConfidenceScore");
+
+            CREATE TABLE IF NOT EXISTS "DecisionFeedbackRecords" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DecisionFeedbackRecords" PRIMARY KEY,
+                "KnowledgeCaseId" TEXT NULL,
+                "EntityType" TEXT NOT NULL,
+                "EntityId" TEXT NULL,
+                "DeviceId" TEXT NULL,
+                "FeedbackType" TEXT NOT NULL,
+                "Notes" TEXT NULL,
+                "UserId" TEXT NOT NULL,
+                "UserName" TEXT NOT NULL,
+                "RecordedAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_DecisionFeedbackRecords_KnowledgeCases_KnowledgeCaseId" FOREIGN KEY ("KnowledgeCaseId") REFERENCES "KnowledgeCases" ("Id") ON DELETE SET NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_DecisionFeedbackRecords_KnowledgeCaseId" ON "DecisionFeedbackRecords" ("KnowledgeCaseId");
+            CREATE INDEX IF NOT EXISTS "IX_DecisionFeedbackRecords_TenantId_KnowledgeCaseId_RecordedAtUtc" ON "DecisionFeedbackRecords" ("TenantId", "KnowledgeCaseId", "RecordedAtUtc");
+            CREATE INDEX IF NOT EXISTS "IX_DecisionFeedbackRecords_TenantId_DeviceId_RecordedAtUtc" ON "DecisionFeedbackRecords" ("TenantId", "DeviceId", "RecordedAtUtc");
+
+            CREATE TABLE IF NOT EXISTS "DeviceTelemetryBaselines" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DeviceTelemetryBaselines" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "MetricKey" TEXT NOT NULL,
+                "MeanValue" REAL NOT NULL,
+                "StdDevValue" REAL NOT NULL,
+                "MinObserved" REAL NOT NULL,
+                "MaxObserved" REAL NOT NULL,
+                "SampleCount" INTEGER NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_DeviceTelemetryBaselines_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_DeviceTelemetryBaselines_DeviceId" ON "DeviceTelemetryBaselines" ("DeviceId");
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_DeviceTelemetryBaselines_TenantId_DeviceId_MetricKey" ON "DeviceTelemetryBaselines" ("TenantId", "DeviceId", "MetricKey");
             """, ct);
     }
 }
