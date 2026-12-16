@@ -603,14 +603,63 @@ export interface AlertRuleItem {
 export interface DeviceEventItem {
   id: string;
   deviceId: string;
-  deviceName?: string;
-  companyName?: string;
+  deviceHostname?: string | null;
+  deviceName?: string | null;
+  companyName?: string | null;
+  channel?: string | null;
+  logName?: string | null;
   source: string;
-  logName?: string;
-  eventCode?: number;
-  level: string;
+  eventCode?: number | null;
+  severity?: AlertSeverity | string | null;
+  level?: string | null;
+  category?: string | null;
+  title?: string | null;
   message: string;
+  occurrenceCount?: number | null;
   occurredAtUtc: string;
+  analysisTitle?: string | null;
+  analysisExplanation?: string | null;
+  recommendedAction?: string | null;
+}
+
+export interface EventFailurePattern {
+  source: string;
+  eventCode?: number | null;
+  channel?: string | null;
+  category?: string | null;
+  maxSeverity?: AlertSeverity | string | null;
+  severity?: AlertSeverity | string | null;
+  count: number;
+  affectedDevicesCount?: number;
+  lastOccurredAtUtc?: string | null;
+  sampleMessage?: string | null;
+  analysisTitle: string;
+  analysisExplanation: string;
+  recommendedAction: string;
+}
+
+export interface EventAnalysisSummary {
+  totalEvents: number;
+  affectedDevicesCount: number;
+  criticalCount: number;
+  warningCount?: number;
+  attentionCount?: number;
+  infoCount?: number;
+  crashCount: number;
+  hardwareErrorCount?: number;
+  storageErrorCount?: number;
+  serviceFailureCount?: number;
+  appCrashCount?: number;
+  hardwareAndDiskCount?: number;
+  serviceAndAppCount?: number;
+}
+
+export interface EventAnalysisResponse {
+  summary: EventAnalysisSummary;
+  topFailurePatterns: EventFailurePattern[];
+  byCategory?: Array<{ category: string; count: number }>;
+  byChannel?: Array<{ channel: string; count: number }>;
+  generatedAtUtc?: string;
 }
 
 export interface AgentDiagnosticItem {

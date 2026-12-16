@@ -25,19 +25,66 @@ public sealed class OperationsController(
     public async Task<IActionResult> ListEvents(
         [FromQuery] Guid? companyId,
         [FromQuery] Guid? deviceId,
-        [FromQuery] AlertSeverity? severity,
-        [FromQuery] int take = 100,
+        [FromQuery] string? channel = null,
+        [FromQuery] string? severity = null,
+        [FromQuery] string? level = null,
+        [FromQuery] string? category = null,
+        [FromQuery] string? period = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int take = 200,
         CancellationToken ct = default)
     {
         var scopedCompanyId = tenantContext.GetScopedCompanyId();
-        var query = db.DeviceEvents.Include(e => e.Device).AsQueryable();
+        var query = db.DeviceEvents.Include(e => e.Device).AsNoTracking().AsQueryable();
 
-        if (scopedCompanyId.HasValue) query = query.Where(e => e.Device != null && e.Device.CompanyId == scopedCompanyId.Value);
-        if (companyId.HasValue) query = query.Where(e => e.Device != null && e.Device.CompanyId == companyId.Value);
-        if (deviceId.HasValue) query = query.Where(e => e.DeviceId == deviceId.Value);
-        if (severity.HasValue) query = query.Where(e => e.Severity == severity.Value);
+        if (tenantContext.TenantId.HasValue && !tenantContext.BypassTenantFilter)
+            query = query.Where(e => e.TenantId == tenantContext.TenantId.Value);
+        if (scopedCompanyId.HasValue)
+            query = query.Where(e => e.Device != null && e.Device.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue)
+            query = query.Where(e => e.Device != null && e.Device.CompanyId == companyId.Value);
+        if (deviceId.HasValue)
+            query = query.Where(e => e.DeviceId == deviceId.Value);
 
-        var items = await query
+        if (!string.IsNullOrWhiteSpace(channel) && !IsAllToken(channel))
+        {
+            var ch = channel.Trim().ToLower();
+            query = query.Where(e => e.Channel != null && e.Channel.ToLower() == ch);
+        }
+
+        var severityInput = !string.IsNullOrWhiteSpace(severity) ? severity : level;
+        if (!string.IsNullOrWhiteSpace(severityInput) && !IsAllToken(severityInput))
+        {
+            var resolvedSeverities = ResolveSeverityFilter(severityInput);
+            if (resolvedSeverities.Length == 0)
+                return Ok(Array.Empty<object>());
+
+            query = query.Where(e => resolvedSeverities.Contains(e.Severity));
+        }
+
+        if (!string.IsNullOrWhiteSpace(category) && !IsAllToken(category))
+        {
+            var cat = category.Trim().ToLower();
+            query = query.Where(e => e.Category.ToLower() == cat);
+        }
+
+        var sinceUtc = ResolvePeriodStartUtc(period, defaultPeriod: null);
+        if (sinceUtc.HasValue)
+            query = query.Where(e => e.OccurredAtUtc >= sinceUtc.Value);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            var hasNumericCode = int.TryParse(term.TrimStart('#'), out var numericCode);
+            query = query.Where(e =>
+                e.Source.ToLower().Contains(term) ||
+                e.Title.ToLower().Contains(term) ||
+                (e.Message != null && e.Message.ToLower().Contains(term)) ||
+                (e.Device != null && e.Device.Hostname.ToLower().Contains(term)) ||
+                (hasNumericCode && e.EventCode == numericCode));
+        }
+
+        var rawItems = await query
             .OrderByDescending(e => e.OccurredAtUtc)
             .Take(Math.Clamp(take, 1, 500))
             .Select(e => new
@@ -45,18 +92,176 @@ public sealed class OperationsController(
                 e.Id,
                 e.DeviceId,
                 DeviceHostname = e.Device != null ? e.Device.Hostname : null,
-                e.Source,
                 e.Channel,
+                e.Source,
                 e.EventCode,
                 e.Severity,
                 e.Category,
                 e.Title,
                 e.Message,
+                e.MetadataJson,
                 e.OccurredAtUtc
             })
             .ToListAsync(ct);
 
+        var items = rawItems.Select(e =>
+        {
+            var analysis = WindowsEventFailureCatalog.Analyze(e.Source, e.EventCode, e.Category, e.Severity);
+            return new
+            {
+                e.Id,
+                e.DeviceId,
+                e.DeviceHostname,
+                e.Channel,
+                e.Source,
+                e.EventCode,
+                e.Severity,
+                e.Category,
+                e.Title,
+                e.Message,
+                OccurrenceCount = ExtractOccurrenceCount(e.MetadataJson),
+                e.OccurredAtUtc,
+                AnalysisTitle = analysis.Title,
+                AnalysisExplanation = analysis.Explanation,
+                RecommendedAction = analysis.RecommendedAction
+            };
+        }).ToList();
+
         return Ok(items);
+    }
+
+    [HttpGet("events/analysis")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetEventsAnalysis(
+        [FromQuery] Guid? companyId,
+        [FromQuery] Guid? deviceId,
+        [FromQuery] string? period = "30d",
+        CancellationToken ct = default)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.DeviceEvents.Include(e => e.Device).AsNoTracking().AsQueryable();
+
+        if (tenantContext.TenantId.HasValue && !tenantContext.BypassTenantFilter)
+            query = query.Where(e => e.TenantId == tenantContext.TenantId.Value);
+        if (scopedCompanyId.HasValue)
+            query = query.Where(e => e.Device != null && e.Device.CompanyId == scopedCompanyId.Value);
+        if (companyId.HasValue)
+            query = query.Where(e => e.Device != null && e.Device.CompanyId == companyId.Value);
+        if (deviceId.HasValue)
+            query = query.Where(e => e.DeviceId == deviceId.Value);
+
+        var sinceUtc = ResolvePeriodStartUtc(period, defaultPeriod: "30d");
+        if (sinceUtc.HasValue)
+            query = query.Where(e => e.OccurredAtUtc >= sinceUtc.Value);
+
+        var rows = await query
+            .Select(e => new
+            {
+                e.DeviceId,
+                e.Channel,
+                e.Source,
+                e.EventCode,
+                e.Severity,
+                e.Category,
+                e.Message,
+                e.MetadataJson,
+                e.OccurredAtUtc
+            })
+            .ToListAsync(ct);
+
+        var enriched = rows.Select(r => new
+        {
+            r.DeviceId,
+            Channel = string.IsNullOrWhiteSpace(r.Channel) ? "Desconhecido" : r.Channel.Trim(),
+            Source = string.IsNullOrWhiteSpace(r.Source) ? "Desconhecido" : r.Source.Trim(),
+            r.EventCode,
+            r.Severity,
+            Category = string.IsNullOrWhiteSpace(r.Category) ? "System" : r.Category.Trim(),
+            r.Message,
+            OccurrenceCount = ExtractOccurrenceCount(r.MetadataJson),
+            r.OccurredAtUtc
+        }).ToList();
+
+        var summary = new
+        {
+            TotalEvents = enriched.Sum(e => e.OccurrenceCount),
+            CriticalCount = enriched.Where(e => e.Severity == AlertSeverity.Critical).Sum(e => e.OccurrenceCount),
+            WarningCount = enriched.Where(e => e.Severity == AlertSeverity.Warning).Sum(e => e.OccurrenceCount),
+            AttentionCount = enriched.Where(e => e.Severity == AlertSeverity.Attention).Sum(e => e.OccurrenceCount),
+            InfoCount = enriched.Where(e => e.Severity == AlertSeverity.Info).Sum(e => e.OccurrenceCount),
+            CrashCount = enriched.Where(e => WindowsEventFailureCatalog.IsCrashEvent(e.Source, e.EventCode, e.Category)).Sum(e => e.OccurrenceCount),
+            HardwareErrorCount = enriched.Where(e => WindowsEventFailureCatalog.IsHardwareErrorEvent(e.Source, e.EventCode, e.Category)).Sum(e => e.OccurrenceCount),
+            StorageErrorCount = enriched.Where(e => WindowsEventFailureCatalog.IsStorageErrorEvent(e.Source, e.EventCode, e.Category)).Sum(e => e.OccurrenceCount),
+            ServiceFailureCount = enriched.Where(e => WindowsEventFailureCatalog.IsServiceFailureEvent(e.Source, e.EventCode, e.Category)).Sum(e => e.OccurrenceCount),
+            AppCrashCount = enriched.Where(e => WindowsEventFailureCatalog.IsAppCrashEvent(e.Source, e.EventCode, e.Category)).Sum(e => e.OccurrenceCount),
+            AffectedDevicesCount = enriched.Select(e => e.DeviceId).Distinct().Count()
+        };
+
+        var topFailurePatterns = enriched
+            .GroupBy(e => new
+            {
+                SourceKey = e.Source.ToLowerInvariant(),
+                e.EventCode,
+                CategoryKey = e.Category.ToLowerInvariant()
+            })
+            .Select(g =>
+            {
+                var ordered = g.OrderByDescending(x => x.OccurredAtUtc).ToList();
+                var latest = ordered[0];
+                var maxSeverity = g.Max(x => x.Severity);
+                var analysis = WindowsEventFailureCatalog.Analyze(latest.Source, latest.EventCode, latest.Category, maxSeverity);
+                var sampleMessage = ordered.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Message))?.Message;
+
+                return new
+                {
+                    latest.Source,
+                    latest.EventCode,
+                    latest.Category,
+                    MaxSeverity = maxSeverity,
+                    Count = g.Sum(x => x.OccurrenceCount),
+                    AffectedDevicesCount = g.Select(x => x.DeviceId).Distinct().Count(),
+                    LastOccurredAtUtc = latest.OccurredAtUtc,
+                    SampleMessage = sampleMessage,
+                    AnalysisTitle = analysis.Title,
+                    AnalysisExplanation = analysis.Explanation,
+                    RecommendedAction = analysis.RecommendedAction
+                };
+            })
+            .OrderByDescending(p => p.MaxSeverity)
+            .ThenByDescending(p => p.Count)
+            .ThenByDescending(p => p.LastOccurredAtUtc)
+            .Take(12)
+            .ToList();
+
+        var byCategory = enriched
+            .GroupBy(e => e.Category, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new
+            {
+                Category = g.First().Category,
+                Count = g.Sum(x => x.OccurrenceCount)
+            })
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Category)
+            .ToList();
+
+        var byChannel = enriched
+            .GroupBy(e => e.Channel, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new
+            {
+                Channel = g.First().Channel,
+                Count = g.Sum(x => x.OccurrenceCount)
+            })
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Channel)
+            .ToList();
+
+        return Ok(new
+        {
+            Summary = summary,
+            TopFailurePatterns = topFailurePatterns,
+            ByCategory = byCategory,
+            ByChannel = byChannel
+        });
     }
 
     [HttpGet("diagnostics")]
@@ -483,6 +688,78 @@ public sealed class OperationsController(
             UnprotectedBitLockerCount = unprotectedBitLockerCount,
             Disks = disks
         });
+    }
+
+    private static bool IsAllToken(string value)
+    {
+        var normalized = value.Trim();
+        return normalized.Equals("all", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("todos", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("todas", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static AlertSeverity[] ResolveSeverityFilter(string raw)
+    {
+        var normalized = raw.Trim().ToLowerInvariant();
+        return normalized switch
+        {
+            "critical" or "critico" or "crítico" => [AlertSeverity.Critical],
+            "warning" or "aviso" or "alerta" => [AlertSeverity.Warning],
+            "attention" or "atencao" or "atenção" => [AlertSeverity.Attention],
+            "info" or "information" or "informacao" or "informação" => [AlertSeverity.Info],
+            "error" or "erro" => [AlertSeverity.Warning, AlertSeverity.Critical],
+            _ when Enum.TryParse<AlertSeverity>(raw.Trim(), ignoreCase: true, out var parsed) => [parsed],
+            _ => []
+        };
+    }
+
+    private static DateTimeOffset? ResolvePeriodStartUtc(string? period, string? defaultPeriod)
+    {
+        var effective = string.IsNullOrWhiteSpace(period) ? defaultPeriod : period.Trim();
+        if (string.IsNullOrWhiteSpace(effective) || IsAllToken(effective))
+            return null;
+
+        var now = DateTimeOffset.UtcNow;
+        return effective.ToLowerInvariant() switch
+        {
+            "24h" or "1d" => now.AddHours(-24),
+            "7d" => now.AddDays(-7),
+            "30d" => now.AddDays(-30),
+            _ => defaultPeriod is not null && !IsAllToken(defaultPeriod)
+                ? ResolvePeriodStartUtc(defaultPeriod, null)
+                : null
+        };
+    }
+
+    private static int ExtractOccurrenceCount(string? metadataJson)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson))
+            return 1;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(metadataJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return 1;
+
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!prop.Name.Equals("occurrenceCount", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt32(out var count) && count > 0)
+                    return count;
+
+                if (prop.Value.ValueKind == JsonValueKind.String && int.TryParse(prop.Value.GetString(), out var parsed) && parsed > 0)
+                    return parsed;
+            }
+        }
+        catch
+        {
+            // Ignora JSON malformado e assume ocorrência única
+        }
+
+        return 1;
     }
 
     private static List<DiskSmartAttributeDto> DeserializeSmartAttributes(string? json)
