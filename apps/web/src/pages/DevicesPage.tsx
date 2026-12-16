@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createColumnHelper,
   flexRender,
@@ -22,10 +22,11 @@ import {
   List,
   MemoryStick,
   Monitor,
+  Pencil,
   Search,
   Thermometer,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   cn,
@@ -35,6 +36,7 @@ import {
   healthScoreColor,
 } from '@/lib/format';
 import { DeviceStatusBadge } from '@/components/ui/StatusBadge';
+import { Modal } from '@/components/ui/Modal';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
   DeviceStatus,
@@ -49,13 +51,46 @@ export function DevicesPage() {
   const { selectedCompanyId, hasPermission } = useAuth();
   const canRemoteConnect = hasPermission('remote.connect');
   const canManageCompanies = hasPermission('companies.manage');
+  const canManageDevices = hasPermission('devices.manage');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState<string>(searchParams.get('status') || '');
   const [sorting, setSorting] = useState<SortingState>([]);
+  const [renameTarget, setRenameTarget] = useState<DeviceSummary | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+
+  const openRenameModal = useCallback((device: DeviceSummary) => {
+    setRenameTarget(device);
+    setRenameValue(device.displayName ?? '');
+    setRenameError(null);
+  }, []);
+
+  const closeRenameModal = useCallback(() => {
+    setRenameTarget(null);
+    setRenameError(null);
+  }, []);
+
+  const renameMutation = useMutation({
+    mutationFn: ({ deviceId, displayName }: { deviceId: string; displayName: string }) =>
+      api.patch(`/api/v1/devices/${deviceId}`, {
+        displayName: displayName.trim(),
+      }),
+    onSuccess: () => {
+      closeRenameModal();
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      void queryClient.invalidateQueries({ queryKey: ['device-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (err) => {
+      setRenameError(err instanceof ApiError ? err.message : 'Erro ao atualizar nome de identificação.');
+    },
+  });
 
   const devicesQuery = useQuery({
     queryKey: ['devices', selectedCompanyId, statusFilter, search],
@@ -108,23 +143,54 @@ export function DevicesPage() {
 
   const columns = useMemo(
     () => [
-      columnHelper.accessor('hostname', {
+      columnHelper.accessor((row) => row.displayName || row.hostname, {
+        id: 'hostname',
         header: 'Equipamento',
         cell: (info) => {
           const d = info.row.original;
+          const ip = d.primaryIpAddress || d.ipAddress;
+          const hasCustomName = Boolean(d.displayName?.trim());
           return (
-            <button
-              type="button"
-              onClick={() => navigate(`/devices/${d.id}`)}
-              className="text-left group"
-            >
-              <p className="font-mono text-sm font-semibold text-brand-700 group-hover:underline dark:text-brand-400">
-                {d.displayName || d.hostname}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
-              </p>
-            </button>
+            <div className="flex items-start gap-1.5">
+              <button
+                type="button"
+                onClick={() => navigate(`/devices/${d.id}`)}
+                className="min-w-0 text-left group"
+              >
+                <p
+                  className={cn(
+                    'text-sm font-semibold text-brand-700 group-hover:underline dark:text-brand-400',
+                    !hasCustomName && 'font-mono'
+                  )}
+                >
+                  {d.displayName?.trim() || d.hostname}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {hasCustomName && (
+                    <>
+                      <span className="font-mono text-slate-600 dark:text-slate-300">{d.hostname}</span>
+                      {' · '}
+                    </>
+                  )}
+                  {d.operatingSystem || 'Windows'}
+                  {ip ? ` · ${ip}` : ''}
+                </p>
+              </button>
+              {canManageDevices && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openRenameModal(d);
+                  }}
+                  title="Editar nome de identificação"
+                  aria-label={`Editar nome de identificação de ${d.displayName?.trim() || d.hostname}`}
+                  className="mt-0.5 shrink-0 rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:hover:bg-slate-800 dark:hover:text-brand-400"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           );
         },
       }),
@@ -280,7 +346,7 @@ export function DevicesPage() {
           ]
         : []),
     ],
-    [navigate, remoteOnlineMap, canRemoteConnect]
+    [navigate, remoteOnlineMap, canRemoteConnect, canManageDevices, openRenameModal]
   );
 
   const table = useReactTable({
@@ -354,7 +420,7 @@ export function DevicesPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filtrar por hostname, IP, sistema operacional ou unidade..."
+            placeholder="Filtrar por nome, hostname, IP, sistema operacional ou unidade..."
             className="iw-input pl-9"
           />
         </div>
@@ -499,12 +565,40 @@ export function DevicesPage() {
                 className="iw-card cursor-pointer p-5 text-left transition hover:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:hover:border-brand-600"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate font-mono text-sm font-bold text-slate-900 dark:text-white">
-                      {d.displayName || d.hostname}
-                    </p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p
+                        className={cn(
+                          'truncate text-sm font-bold text-slate-900 dark:text-white',
+                          !d.displayName?.trim() && 'font-mono'
+                        )}
+                      >
+                        {d.displayName?.trim() || d.hostname}
+                      </p>
+                      {canManageDevices && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRenameModal(d);
+                          }}
+                          title="Editar nome de identificação"
+                          aria-label={`Editar nome de identificação de ${d.displayName?.trim() || d.hostname}`}
+                          className="shrink-0 rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:hover:bg-slate-800 dark:hover:text-brand-400"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                      {d.operatingSystem || 'Windows'} {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
+                      {d.displayName?.trim() && (
+                        <>
+                          <span className="font-mono text-slate-600 dark:text-slate-300">{d.hostname}</span>
+                          {' · '}
+                        </>
+                      )}
+                      {d.operatingSystem || 'Windows'}{' '}
+                      {d.primaryIpAddress || d.ipAddress ? `· ${d.primaryIpAddress || d.ipAddress}` : ''}
                     </p>
                   </div>
                   <DeviceStatusBadge status={d.status} />
@@ -588,6 +682,80 @@ export function DevicesPage() {
           })}
         </div>
       )}
+
+      {/* Modal Renomear Equipamento */}
+      <Modal
+        open={Boolean(renameTarget)}
+        onClose={closeRenameModal}
+        title="Renomear Equipamento"
+        subtitle="Defina um nome amigável para facilitar a identificação deste computador no sistema."
+        size="md"
+      >
+        {renameTarget && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              renameMutation.mutate({
+                deviceId: renameTarget.id,
+                displayName: renameValue,
+              });
+            }}
+            className="space-y-4"
+          >
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/60">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Hostname Técnico (Windows)
+              </p>
+              <p className="mt-0.5 font-mono text-sm font-semibold text-slate-800 dark:text-slate-200">
+                {renameTarget.hostname}
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="rename-device-display-name" className="iw-label">
+                Nome de Identificação no Sistema
+              </label>
+              <input
+                id="rename-device-display-name"
+                type="text"
+                autoFocus
+                maxLength={120}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                placeholder="Ex.: Recepção - Caixa 01"
+                className="iw-input"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Deixe em branco para exibir o hostname técnico padrão do Windows.
+              </p>
+            </div>
+
+            {renameError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                {renameError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeRenameModal}
+                disabled={renameMutation.isPending}
+                className="iw-btn-secondary"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={renameMutation.isPending}
+                className="iw-btn-primary"
+              >
+                {renameMutation.isPending ? 'Salvando...' : 'Salvar'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }

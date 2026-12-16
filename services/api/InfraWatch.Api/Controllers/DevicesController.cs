@@ -60,6 +60,7 @@ public sealed class DevicesController(
             var term = search.Trim().ToLower();
             query = query.Where(d =>
                 d.Hostname.ToLower().Contains(term) ||
+                (d.DisplayName != null && d.DisplayName.ToLower().Contains(term)) ||
                 (d.AssetTag != null && d.AssetTag.ToLower().Contains(term)) ||
                 (d.PrimaryIpAddress != null && d.PrimaryIpAddress.ToLower().Contains(term)) ||
                 (d.SerialNumber != null && d.SerialNumber.ToLower().Contains(term)));
@@ -77,6 +78,7 @@ public sealed class DevicesController(
                 d.SiteId,
                 d.DepartmentId,
                 d.Hostname,
+                d.DisplayName,
                 d.Fqdn,
                 d.AssetTag,
                 d.OperatingSystem,
@@ -193,6 +195,8 @@ public sealed class DevicesController(
                 throw new DomainException("INVALID_DEVICE_GROUP", "Grupo informado não pertence à empresa do equipamento.", StatusCodes.Status400BadRequest);
             device.DeviceGroupId = request.DeviceGroupId;
         }
+        if (request.DisplayName is not null)
+            device.DisplayName = string.IsNullOrWhiteSpace(request.DisplayName) ? null : request.DisplayName.Trim();
         if (request.AssetTag is not null) device.AssetTag = request.AssetTag.Trim();
         if (request.AssignedUser is not null) device.AssignedUser = request.AssignedUser.Trim();
         if (request.MonitoringProfile.HasValue) device.MonitoringProfile = request.MonitoringProfile.Value;

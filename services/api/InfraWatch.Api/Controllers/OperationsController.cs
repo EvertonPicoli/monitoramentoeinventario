@@ -81,6 +81,7 @@ public sealed class OperationsController(
                 e.Title.ToLower().Contains(term) ||
                 (e.Message != null && e.Message.ToLower().Contains(term)) ||
                 (e.Device != null && e.Device.Hostname.ToLower().Contains(term)) ||
+                (e.Device != null && e.Device.DisplayName != null && e.Device.DisplayName.ToLower().Contains(term)) ||
                 (hasNumericCode && e.EventCode == numericCode));
         }
 
@@ -92,6 +93,7 @@ public sealed class OperationsController(
                 e.Id,
                 e.DeviceId,
                 DeviceHostname = e.Device != null ? e.Device.Hostname : null,
+                DeviceDisplayName = e.Device != null ? e.Device.DisplayName : null,
                 e.Channel,
                 e.Source,
                 e.EventCode,
@@ -112,6 +114,7 @@ public sealed class OperationsController(
                 e.Id,
                 e.DeviceId,
                 e.DeviceHostname,
+                e.DeviceDisplayName,
                 e.Channel,
                 e.Source,
                 e.EventCode,
@@ -292,6 +295,7 @@ public sealed class OperationsController(
                 f.Id,
                 f.DeviceId,
                 DeviceHostname = f.Device != null ? f.Device.Hostname : null,
+                DeviceDisplayName = f.Device != null ? f.Device.DisplayName : null,
                 f.Category,
                 f.RuleCode,
                 f.Severity,
@@ -337,6 +341,7 @@ public sealed class OperationsController(
             return Ok(Array.Empty<object>());
 
         var hostMap = latestSnapshots.ToDictionary(s => s.DeviceId, s => s.Device?.Hostname);
+        var displayMap = latestSnapshots.ToDictionary(s => s.DeviceId, s => s.Device?.DisplayName);
 
         var itemQuery = db.SoftwareInventoryItems
             .Where(i => latestIds.Contains(i.SoftwareSnapshotId));
@@ -362,6 +367,7 @@ public sealed class OperationsController(
             i.Id,
             i.DeviceId,
             DeviceHostname = hostMap.TryGetValue(i.DeviceId, out var h) ? h : null,
+            DeviceDisplayName = displayMap.TryGetValue(i.DeviceId, out var dn) ? dn : null,
             i.Name,
             i.Version,
             i.Publisher,
@@ -396,6 +402,7 @@ public sealed class OperationsController(
                 m.Id,
                 m.DeviceId,
                 DeviceHostname = m.Device != null ? m.Device.Hostname : null,
+                DeviceDisplayName = m.Device != null ? m.Device.DisplayName : null,
                 m.MaintenanceType,
                 m.Title,
                 m.Description,
@@ -468,6 +475,7 @@ public sealed class OperationsController(
                 w.Id,
                 w.DeviceId,
                 DeviceHostname = w.Device != null ? w.Device.Hostname : null,
+                DeviceDisplayName = w.Device != null ? w.Device.DisplayName : null,
                 w.Provider,
                 w.ContractNumber,
                 w.InvoiceNumber,
@@ -501,6 +509,7 @@ public sealed class OperationsController(
                 r.Id,
                 r.DeviceId,
                 DeviceHostname = r.Device != null ? r.Device.Hostname : null,
+                DeviceDisplayName = r.Device != null ? r.Device.DisplayName : null,
                 r.RoleName,
                 r.DisplayName,
                 r.IsInstalled,
@@ -540,6 +549,7 @@ public sealed class OperationsController(
                 b.Id,
                 b.DeviceId,
                 DeviceHostname = b.Device != null ? b.Device.Hostname : null,
+                DeviceDisplayName = b.Device != null ? b.Device.DisplayName : null,
                 b.Provider,
                 b.JobName,
                 b.Status,
@@ -576,6 +586,7 @@ public sealed class OperationsController(
                 a.Id,
                 a.DeviceId,
                 DeviceHostname = a.Device != null ? a.Device.Hostname : null,
+                DeviceDisplayName = a.Device != null ? a.Device.DisplayName : null,
                 CompanyId = a.Device != null ? a.Device.CompanyId : (Guid?)null,
                 DeviceStatus = a.Device != null ? a.Device.Status : (DeviceStatus?)null,
                 a.AgentVersion,
@@ -628,6 +639,7 @@ public sealed class OperationsController(
             d.Id,
             d.DeviceId,
             DeviceHostname = d.Device?.Hostname,
+            DeviceDisplayName = d.Device?.DisplayName,
             d.CompanyId,
             d.DiskIndex,
             d.DevicePath,

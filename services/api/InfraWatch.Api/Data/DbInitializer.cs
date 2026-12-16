@@ -16,6 +16,7 @@ public static class DbInitializer
         using (tenantContext.BeginBypassScope())
         {
             await db.Database.EnsureCreatedAsync(ct);
+            await EnsureDeviceDisplayNameColumnIfMissingAsync(db, ct);
             await EnsureRemoteSessionsTableIfMissingAsync(db, ct);
             await EnsureDiskHealthRecordsTableIfMissingAsync(db, ct);
             await EnsureAgentConfigurationsColumnsIfMissingAsync(db, ct);
@@ -125,6 +126,47 @@ public static class DbInitializer
         }
 
         await db.SaveChangesAsync(ct);
+    }
+
+    private static async Task EnsureDeviceDisplayNameColumnIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+            await conn.OpenAsync(ct);
+
+        try
+        {
+            var hasDisplayName = false;
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """PRAGMA table_info("Devices");""";
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var colName = reader.GetString(1);
+                    if (string.Equals(colName, "DisplayName", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasDisplayName = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasDisplayName)
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Devices" ADD COLUMN "DisplayName" TEXT NULL;""", ct);
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+                await conn.CloseAsync();
+        }
     }
 
     private static async Task EnsureRemoteSessionsTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)

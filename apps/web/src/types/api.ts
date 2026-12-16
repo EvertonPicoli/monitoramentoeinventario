@@ -294,7 +294,7 @@ export interface DeviceSummary {
   id: string;
   hostname: string;
   fqdn?: string | null;
-  displayName?: string;
+  displayName?: string | null;
   assetTag?: string | null;
   companyId: string;
   companyName?: string;

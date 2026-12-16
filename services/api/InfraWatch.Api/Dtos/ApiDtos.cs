@@ -114,6 +114,7 @@ public sealed record UpdateDeviceRequest
     public Guid? SiteId { get; init; }
     public Guid? DepartmentId { get; init; }
     public Guid? DeviceGroupId { get; init; }
+    [MaxLength(160)] public string? DisplayName { get; init; }
     [MaxLength(120)] public string? AssetTag { get; init; }
     [MaxLength(160)] public string? AssignedUser { get; init; }
     public MonitoringProfile? MonitoringProfile { get; init; }

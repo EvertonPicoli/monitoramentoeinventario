@@ -803,7 +803,7 @@ public sealed class AgentIngressController(
 
                 return Ok(new SupportTicketDetailDto
                 {
-                    Ticket = ToSummaryDto(existingTicket, device.Hostname, device.Company?.Name),
+                    Ticket = ToSummaryDto(existingTicket, ResolveDeviceLabel(device), device.Company?.Name),
                     Messages = existingMessages.Select(ToMessageDto).ToList()
                 });
             }
@@ -904,7 +904,7 @@ public sealed class AgentIngressController(
 
         await db.SaveChangesAsync(ct);
 
-        var summaryDto = ToSummaryDto(ticket, device.Hostname, device.Company?.Name);
+        var summaryDto = ToSummaryDto(ticket, ResolveDeviceLabel(device), device.Company?.Name);
         await hubContext.Clients.Groups(targetGroups).SendAsync("SupportTicketOpened", summaryDto, ct);
 
         return Ok(new SupportTicketDetailDto
@@ -941,7 +941,7 @@ public sealed class AgentIngressController(
 
         return Ok(new SupportTicketDetailDto
         {
-            Ticket = ToSummaryDto(ticket, ticket.Device?.Hostname ?? string.Empty, ticket.Company?.Name),
+            Ticket = ToSummaryDto(ticket, ResolveDeviceLabel(ticket.Device), ticket.Company?.Name),
             Messages = messages.Select(ToMessageDto).ToList()
         });
     }
@@ -979,7 +979,7 @@ public sealed class AgentIngressController(
 
         return Ok(new SupportTicketDetailDto
         {
-            Ticket = ToSummaryDto(ticket, ticket.Device?.Hostname ?? string.Empty, ticket.Company?.Name),
+            Ticket = ToSummaryDto(ticket, ResolveDeviceLabel(ticket.Device), ticket.Company?.Name),
             Messages = messages.Select(ToMessageDto).ToList()
         });
     }
@@ -1035,6 +1035,11 @@ public sealed class AgentIngressController(
 
         return Ok(messageDto);
     }
+
+    private static string ResolveDeviceLabel(Device? device) =>
+        !string.IsNullOrWhiteSpace(device?.DisplayName)
+            ? device.DisplayName
+            : (device?.Hostname ?? string.Empty);
 
     private static SupportTicketSummaryDto ToSummaryDto(SupportTicket ticket, string deviceHostname, string? companyName) => new()
     {

@@ -31,6 +31,7 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
         var devices = await deviceQuery.ToListAsync(ct);
         var deviceIds = devices.Select(d => d.Id).ToHashSet();
         var deviceHostMap = devices.ToDictionary(d => d.Id, d => d.Hostname);
+        var deviceDisplayMap = devices.ToDictionary(d => d.Id, d => d.DisplayName);
 
         var totalDevices = devices.Count;
         var onlineDevices = devices.Count(d => d.Status == DeviceStatus.Online);
@@ -116,6 +117,7 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 Type = "Alert",
                 a.DeviceId,
                 DeviceHostname = deviceHostMap.TryGetValue(a.DeviceId, out var h) ? h : null,
+                DeviceDisplayName = deviceDisplayMap.TryGetValue(a.DeviceId, out var dn) ? dn : null,
                 a.Title,
                 a.Category,
                 a.Severity,
@@ -140,6 +142,7 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 d.Id,
                 d.DeviceId,
                 DeviceHostname = deviceHostMap.TryGetValue(d.DeviceId, out var h) ? h : null,
+                DeviceDisplayName = deviceDisplayMap.TryGetValue(d.DeviceId, out var dn) ? dn : null,
                 d.Model,
                 d.MediaType,
                 d.InterfaceType,
@@ -180,6 +183,7 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 t.TicketNumber,
                 t.DeviceId,
                 DeviceHostname = deviceHostMap.TryGetValue(t.DeviceId, out var h) ? h : string.Empty,
+                DeviceDisplayName = deviceDisplayMap.TryGetValue(t.DeviceId, out var dn) ? dn : null,
                 t.RequesterName,
                 t.Subject,
                 t.Status,
@@ -235,6 +239,7 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 {
                     d.Id,
                     d.Hostname,
+                    d.DisplayName,
                     d.Status,
                     d.LastHealthScore,
                     d.LastComplianceScore,

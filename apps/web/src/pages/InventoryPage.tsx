@@ -110,6 +110,7 @@ export function InventoryPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [assetForm, setAssetForm] = useState({
+    displayName: '',
     assetTag: '',
     assignedUser: '',
     notes: '',
@@ -241,7 +242,9 @@ export function InventoryPage() {
     if (!activeCompanyId) return [];
     return devices
       .filter((d) => (d.companyId || 'unknown') === activeCompanyId)
-      .sort((a, b) => a.hostname.localeCompare(b.hostname, 'pt-BR'));
+      .sort((a, b) =>
+        (a.displayName?.trim() || a.hostname).localeCompare(b.displayName?.trim() || b.hostname, 'pt-BR')
+      );
   }, [devices, activeCompanyId]);
 
   const companyStatusCounts = useMemo(() => {
@@ -332,6 +335,7 @@ export function InventoryPage() {
   const saveAssetMutation = useMutation({
     mutationFn: (deviceId: string) =>
       api.patch(`/api/v1/devices/${deviceId}`, {
+        displayName: assetForm.displayName.trim(),
         assetTag: assetForm.assetTag.trim() || undefined,
         assignedUser: assetForm.assignedUser.trim() || undefined,
         notes: assetForm.notes.trim() || undefined,
@@ -341,6 +345,8 @@ export function InventoryPage() {
       setFeedback('Dados patrimoniais atualizados.');
       void queryClient.invalidateQueries({ queryKey: ['inventory'] });
       void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      void queryClient.invalidateQueries({ queryKey: ['device-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) => setFeedback(err instanceof ApiError ? err.message : 'Erro ao salvar patrimônio.'),
   });
@@ -402,6 +408,7 @@ export function InventoryPage() {
 
   const openAssetEditor = (dev: DeviceSummary) => {
     setAssetForm({
+      displayName: dev.displayName ?? '',
       assetTag: dev.assetTag || '',
       assignedUser: dev.assignedUser || '',
       notes: '',
@@ -474,8 +481,13 @@ export function InventoryPage() {
                   {activeCompanyName}
                 </button>
                 <ChevronRight className="h-4 w-4 text-slate-400" />
-                <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                  {activeDevice.hostname}
+                <span
+                  className={cn(
+                    'font-semibold text-slate-900 dark:text-white',
+                    !activeDevice.displayName?.trim() && 'font-mono'
+                  )}
+                >
+                  {activeDevice.displayName?.trim() || activeDevice.hostname}
                 </span>
               </>
             ) : (
@@ -676,7 +688,7 @@ export function InventoryPage() {
                 type="text"
                 value={deviceSearch}
                 onChange={(e) => setDeviceSearch(e.target.value)}
-                placeholder="Buscar por hostname, patrimônio, IP ou modelo..."
+                placeholder="Buscar por nome, hostname, patrimônio, IP ou modelo..."
                 className="iw-input pl-9"
               />
             </div>
@@ -747,8 +759,13 @@ export function InventoryPage() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="truncate font-mono text-sm font-bold text-slate-900 dark:text-white">
-                              {dev.hostname}
+                            <h3
+                              className={cn(
+                                'truncate text-sm font-bold text-slate-900 dark:text-white',
+                                !dev.displayName?.trim() && 'font-mono'
+                              )}
+                            >
+                              {dev.displayName?.trim() || dev.hostname}
                             </h3>
                             {(dev.pendingChangesCount ?? 0) > 0 && (
                               <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
@@ -756,6 +773,11 @@ export function InventoryPage() {
                               </span>
                             )}
                           </div>
+                          {dev.displayName?.trim() && (
+                            <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Hostname: {dev.hostname}
+                            </p>
+                          )}
                           <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-300">
                             {hardwareModel}
                           </p>
@@ -893,8 +915,13 @@ export function InventoryPage() {
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-mono text-lg font-bold text-slate-900 dark:text-white">
-                    {activeDevice.hostname}
+                  <h2
+                    className={cn(
+                      'text-lg font-bold text-slate-900 dark:text-white',
+                      !activeDevice.displayName?.trim() && 'font-mono'
+                    )}
+                  >
+                    {activeDevice.displayName?.trim() || activeDevice.hostname}
                   </h2>
                   <DeviceStatusBadge status={activeDevice.status} />
                   {officialApproved ? (
@@ -909,6 +936,13 @@ export function InventoryPage() {
                     </span>
                   )}
                 </div>
+                {activeDevice.displayName?.trim() && (
+                  <div className="mt-1">
+                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+                      Hostname: {activeDevice.hostname}
+                    </span>
+                  </div>
+                )}
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   {activeDevice.operatingSystem || 'Windows'}
                   {officialMeta?.approvedAtUtc
@@ -1141,7 +1175,7 @@ export function InventoryPage() {
         open={assetModalOpen}
         onClose={() => setAssetModalOpen(false)}
         title="Ficha Patrimonial do Equipamento"
-        subtitle={activeDevice ? `Ativo: ${activeDevice.hostname}` : undefined}
+        subtitle={activeDevice ? `Hostname técnico (Windows): ${activeDevice.hostname}` : undefined}
       >
         <form
           onSubmit={(e) => {
@@ -1150,6 +1184,23 @@ export function InventoryPage() {
           }}
           className="space-y-4"
         >
+          <div>
+            <label htmlFor="asset-display-name" className="iw-label">
+              Nome de Identificação no Sistema
+            </label>
+            <input
+              id="asset-display-name"
+              type="text"
+              maxLength={120}
+              className="iw-input"
+              placeholder="Ex.: Recepção - Caixa 01"
+              value={assetForm.displayName}
+              onChange={(e) => setAssetForm((f) => ({ ...f, displayName: e.target.value }))}
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Deixe em branco para exibir o hostname padrão do Windows.
+            </p>
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="iw-label">Nº Patrimônio</label>

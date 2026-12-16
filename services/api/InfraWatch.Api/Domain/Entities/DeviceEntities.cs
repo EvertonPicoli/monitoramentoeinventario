@@ -13,6 +13,9 @@ public sealed class Device : TenantEntityBase
     [MaxLength(160)]
     public string Hostname { get; set; } = string.Empty;
 
+    [MaxLength(160)]
+    public string? DisplayName { get; set; }
+
     [MaxLength(256)]
     public string? Fqdn { get; set; }
 

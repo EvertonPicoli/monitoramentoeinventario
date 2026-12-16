@@ -267,7 +267,9 @@ public sealed class TicketsController(
         Id = ticket.Id,
         TicketNumber = ticket.TicketNumber,
         DeviceId = ticket.DeviceId,
-        DeviceHostname = ticket.Device?.Hostname ?? string.Empty,
+        DeviceHostname = !string.IsNullOrWhiteSpace(ticket.Device?.DisplayName)
+            ? ticket.Device.DisplayName
+            : (ticket.Device?.Hostname ?? string.Empty),
         CompanyId = ticket.CompanyId,
         CompanyName = ticket.Company?.Name,
         RequesterName = ticket.RequesterName,
