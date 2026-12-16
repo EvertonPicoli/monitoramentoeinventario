@@ -14,7 +14,6 @@ import { EventsPage } from '@/pages/EventsPage';
 import { DiagnosticsPage } from '@/pages/DiagnosticsPage';
 import { AiKnowledgePage } from '@/pages/AiKnowledgePage';
 import { CompaniesPage } from '@/pages/CompaniesPage';
-import { SitesPage } from '@/pages/SitesPage';
 import { InventoryPage } from '@/pages/InventoryPage';
 import { ChangesPage } from '@/pages/ChangesPage';
 import { SoftwarePage } from '@/pages/SoftwarePage';
@@ -77,7 +76,7 @@ export function App() {
 
         {/* Patrimônio & Inventário */}
         <Route path="companies" element={<CompaniesPage />} />
-        <Route path="sites" element={<SitesPage />} />
+        <Route path="sites" element={<Navigate to="/companies" replace />} />
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="changes" element={<ChangesPage />} />
         <Route path="software" element={<SoftwarePage />} />

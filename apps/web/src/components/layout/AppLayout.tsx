@@ -20,7 +20,6 @@ import {
   Headset,
   LayoutDashboard,
   LogOut,
-  MapPin,
   Menu,
   Monitor,
   Moon,
@@ -76,7 +75,6 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'Patrimônio & Inventário',
     items: [
       { label: 'Empresas', to: '/companies', icon: Building2, permission: 'companies.manage', distributorOnly: true },
-      { label: 'Unidades', to: '/sites', icon: MapPin, permission: 'companies.manage', distributorOnly: true },
       { label: 'Inventário', to: '/inventory', icon: HardDrive },
       { label: 'Alterações de Hardware', to: '/changes', icon: GitCompareArrows },
       { label: 'Software', to: '/software', icon: AppWindow },
