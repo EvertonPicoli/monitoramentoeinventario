@@ -28,6 +28,8 @@ public sealed class MainStatusForm : Form
     private bool _allowClose;
     private bool _isBusy;
     private bool _serverUrlEditedByUser;
+    private Icon? _ownedIcon;
+    private TrayVisualState? _lastIconState;
 
     public MainStatusForm(Action requestImmediateRefresh)
     {
@@ -292,15 +294,21 @@ public sealed class MainStatusForm : Form
             _serverUrlTextBox.Text = snapshot.ServerUrl;
         }
 
-        try
+        if (_lastIconState != snapshot.VisualState)
         {
-            var oldIcon = Icon;
-            Icon = TrayIconGenerator.CreateStatusIcon(snapshot.VisualState);
-            oldIcon?.Dispose();
-        }
-        catch
-        {
-            // Mantém ícone anterior em caso de falha transitória
+            try
+            {
+                var nextIcon = TrayIconGenerator.CreateStatusIcon(snapshot.VisualState);
+                var previousOwned = _ownedIcon;
+                _ownedIcon = nextIcon;
+                _lastIconState = snapshot.VisualState;
+                Icon = nextIcon;
+                previousOwned?.Dispose();
+            }
+            catch
+            {
+                // Mantém ícone anterior em caso de falha transitória
+            }
         }
     }
 

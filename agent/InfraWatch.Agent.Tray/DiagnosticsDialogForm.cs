@@ -12,6 +12,7 @@ public sealed class DiagnosticsDialogForm : Form
     public DiagnosticsDialogForm(string diagnosticsText)
     {
         Text = "InfraWatch Enterprise Agent — Diagnóstico Local";
+        ShowIcon = false;
         Size = new Size(760, 520);
         MinimumSize = new Size(560, 380);
         StartPosition = FormStartPosition.CenterScreen;
