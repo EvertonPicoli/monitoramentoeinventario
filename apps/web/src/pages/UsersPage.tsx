@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Users } from 'lucide-react';
+import { Building2, Plus, Users } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { Modal } from '@/components/ui/Modal';
@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState
 import type { Company, UserItem } from '@/types/api';
 
 const ROLES = [
+  { value: 'CLIENT_PORTAL', label: 'Portal do Cliente (Empresa)' },
   { value: 'SUPER_ADMIN', label: 'Superadministrador' },
   { value: 'COMPANY_ADMIN', label: 'Administrador da Empresa' },
   { value: 'IT_MANAGER', label: 'Gestor de TI' },
@@ -70,14 +71,18 @@ export function UsersPage() {
   const users = usersQuery.data ?? [];
 
   const renderRoles = (u: UserItem) => {
+    const labelFor = (codeOrName: string) =>
+      ROLES.find((r) => r.value === codeOrName)?.label || codeOrName;
     if (Array.isArray(u.roles) && u.roles.length > 0) {
       return u.roles
-        .map((r) => (typeof r === 'string' ? r : r.name || r.code))
+        .map((r) => (typeof r === 'string' ? labelFor(r) : r.name || labelFor(r.code)))
         .join(', ');
     }
     if (u.isSuperAdmin) return 'Superadministrador';
-    return u.role || '—';
+    return u.role ? labelFor(u.role) : '—';
   };
+
+  const isClientPortalRole = form.roleCode === 'CLIENT_PORTAL';
 
   return (
     <div className="space-y-5">
@@ -150,6 +155,10 @@ export function UsersPage() {
               setErrorMsg('A senha inicial deve ter no mínimo 10 caracteres.');
               return;
             }
+            if (isClientPortalRole && !form.companyId) {
+              setErrorMsg('Selecione a empresa vinculada ao usuário do Portal do Cliente.');
+              return;
+            }
             createMutation.mutate();
           }}
           className="space-y-4"
@@ -206,13 +215,27 @@ export function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="iw-label">Empresa (opcional)</label>
+              <label className="iw-label">
+                {isClientPortalRole ? (
+                  <span>
+                    Empresa <span className="text-red-600 dark:text-red-400">*</span>
+                  </span>
+                ) : (
+                  'Empresa (opcional)'
+                )}
+              </label>
               <select
+                required={isClientPortalRole}
                 value={form.companyId}
-                onChange={(e) => setForm((f) => ({ ...f, companyId: e.target.value }))}
+                onChange={(e) => {
+                  setErrorMsg(null);
+                  setForm((f) => ({ ...f, companyId: e.target.value }));
+                }}
                 className="iw-input"
               >
-                <option value="">Acesso Global</option>
+                <option value="">
+                  {isClientPortalRole ? 'Selecione a empresa...' : 'Acesso Global'}
+                </option>
                 {(companiesQuery.data ?? []).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -221,6 +244,14 @@ export function UsersPage() {
               </select>
             </div>
           </div>
+          {isClientPortalRole && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-brand-200 bg-brand-50/70 p-3 text-xs text-brand-900 dark:border-brand-900/70 dark:bg-brand-950/40 dark:text-brand-200">
+              <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
+              <p>
+                O usuário verá apenas os equipamentos, inventário, alertas, chamados e relatórios desta empresa, com menu simplificado.
+              </p>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="iw-btn-secondary">
               Cancelar

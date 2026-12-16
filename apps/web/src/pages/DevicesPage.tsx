@@ -46,7 +46,9 @@ import type {
 const columnHelper = createColumnHelper<DeviceSummary>();
 
 export function DevicesPage() {
-  const { selectedCompanyId } = useAuth();
+  const { selectedCompanyId, hasPermission } = useAuth();
+  const canRemoteConnect = hasPermission('remote.connect');
+  const canManageCompanies = hasPermission('companies.manage');
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -89,6 +91,7 @@ export function DevicesPage() {
       }
     },
     refetchInterval: 15_000,
+    enabled: canRemoteConnect,
   });
 
   const remoteOnlineMap = useMemo(() => {
@@ -234,46 +237,50 @@ export function DevicesPage() {
           </span>
         ),
       }),
-      columnHelper.display({
-        id: 'remoteConnect',
-        header: 'Acesso Remoto',
-        enableSorting: false,
-        cell: (info) => {
-          const d = info.row.original;
-          const isRemoteReady = remoteOnlineMap.has(d.id.toLowerCase());
-          return (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                navigate(`/devices/${d.id}/remote`);
-              }}
-              title={
-                isRemoteReady
-                  ? 'Canal remoto pronto — clique para conectar imediatamente'
-                  : 'Tentar conexão remota (agente pode estar offline no canal remoto)'
-              }
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
-                isRemoteReady
-                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
-              )}
-            >
-              {isRemoteReady && (
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
-                </span>
-              )}
-              <Monitor className="h-3.5 w-3.5" />
-              <span>Conectar</span>
-            </button>
-          );
-        },
-      }),
+      ...(canRemoteConnect
+        ? [
+            columnHelper.display({
+              id: 'remoteConnect',
+              header: 'Acesso Remoto',
+              enableSorting: false,
+              cell: (info) => {
+                const d = info.row.original;
+                const isRemoteReady = remoteOnlineMap.has(d.id.toLowerCase());
+                return (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/devices/${d.id}/remote`);
+                    }}
+                    title={
+                      isRemoteReady
+                        ? 'Canal remoto pronto — clique para conectar imediatamente'
+                        : 'Tentar conexão remota (agente pode estar offline no canal remoto)'
+                    }
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
+                      isRemoteReady
+                        ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
+                    )}
+                  >
+                    {isRemoteReady && (
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                      </span>
+                    )}
+                    <Monitor className="h-3.5 w-3.5" />
+                    <span>Conectar</span>
+                  </button>
+                );
+              },
+            }),
+          ]
+        : []),
     ],
-    [navigate, remoteOnlineMap]
+    [navigate, remoteOnlineMap, canRemoteConnect]
   );
 
   const table = useReactTable({
@@ -392,13 +399,15 @@ export function DevicesPage() {
           description="Nenhum agente Windows corresponde aos filtros aplicados ou ainda não há equipamentos pareados nesta empresa."
           icon={<Monitor className="h-6 w-6" />}
           action={
-            <button
-              type="button"
-              onClick={() => navigate('/companies')}
-              className="iw-btn-primary"
-            >
-              Gerar Token de Cadastramento
-            </button>
+            canManageCompanies ? (
+              <button
+                type="button"
+                onClick={() => navigate('/companies')}
+                className="iw-btn-primary"
+              >
+                Gerar Token de Cadastramento
+              </button>
+            ) : undefined
           }
         />
       ) : viewMode === 'table' ? (
@@ -544,33 +553,35 @@ export function DevicesPage() {
                       {formatRelativeTime(d.lastSeenAtUtc ?? d.lastSeenUtc)}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigate(`/devices/${d.id}/remote`);
-                    }}
-                    title={
-                      isRemoteReady
-                        ? 'Canal remoto pronto — clique para conectar imediatamente'
-                        : 'Abrir console de acesso remoto'
-                    }
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
-                      isRemoteReady
-                        ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
-                    )}
-                  >
-                    {isRemoteReady && (
-                      <span className="relative flex h-2 w-2">
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
-                        <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
-                      </span>
-                    )}
-                    <Monitor className="h-3.5 w-3.5" />
-                    <span>Conectar</span>
-                  </button>
+                  {canRemoteConnect && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/devices/${d.id}/remote`);
+                      }}
+                      title={
+                        isRemoteReady
+                          ? 'Canal remoto pronto — clique para conectar imediatamente'
+                          : 'Abrir console de acesso remoto'
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2',
+                        isRemoteReady
+                          ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300'
+                      )}
+                    >
+                      {isRemoteReady && (
+                        <span className="relative flex h-2 w-2">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-200 opacity-75" />
+                          <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                        </span>
+                      )}
+                      <Monitor className="h-3.5 w-3.5" />
+                      <span>Conectar</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );

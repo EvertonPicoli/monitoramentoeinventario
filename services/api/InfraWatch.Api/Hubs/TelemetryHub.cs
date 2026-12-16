@@ -17,7 +17,18 @@ public sealed class TelemetryHub(
         var userTenantClaim = Context.User?.FindFirstValue("tenant_id");
         if (Guid.TryParse(userTenantClaim, out var jwtTenantId))
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, GetTenantGroupName(jwtTenantId));
+            var isSuperAdmin = string.Equals(Context.User?.FindFirstValue("is_super_admin"), "true", StringComparison.OrdinalIgnoreCase);
+            var userCompanyClaim = Context.User?.FindFirstValue("company_id");
+            Guid? jwtCompanyId = Guid.TryParse(userCompanyClaim, out var cid) ? cid : null;
+
+            if (isSuperAdmin || !jwtCompanyId.HasValue)
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, GetTenantGroupName(jwtTenantId));
+            }
+            else
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, GetCompanyGroupName(jwtTenantId, jwtCompanyId.Value));
+            }
         }
 
         await base.OnConnectedAsync();
@@ -27,6 +38,8 @@ public sealed class TelemetryHub(
     {
         var userTenantClaim = Context.User?.FindFirstValue("tenant_id");
         var isSuperAdmin = string.Equals(Context.User?.FindFirstValue("is_super_admin"), "true", StringComparison.OrdinalIgnoreCase);
+        var userCompanyClaim = Context.User?.FindFirstValue("company_id");
+        Guid? jwtCompanyId = Guid.TryParse(userCompanyClaim, out var cid) ? cid : null;
 
         if (!isSuperAdmin && (!Guid.TryParse(userTenantClaim, out var jwtTenantId) || jwtTenantId != tenantId))
         {
@@ -35,11 +48,25 @@ public sealed class TelemetryHub(
             throw new HubException("Acesso negado ao grupo do tenant informado.");
         }
 
+        if (!isSuperAdmin && jwtCompanyId.HasValue)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetCompanyGroupName(tenantId, jwtCompanyId.Value));
+            return;
+        }
+
         await Groups.AddToGroupAsync(Context.ConnectionId, GetTenantGroupName(tenantId));
     }
 
     public async Task LeaveTenantGroup(Guid tenantId)
     {
+        var isSuperAdmin = string.Equals(Context.User?.FindFirstValue("is_super_admin"), "true", StringComparison.OrdinalIgnoreCase);
+        var userCompanyClaim = Context.User?.FindFirstValue("company_id");
+        if (!isSuperAdmin && Guid.TryParse(userCompanyClaim, out var jwtCompanyId))
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, GetCompanyGroupName(tenantId, jwtCompanyId));
+            return;
+        }
+
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, GetTenantGroupName(tenantId));
     }
 
@@ -73,5 +100,14 @@ public sealed class TelemetryHub(
     }
 
     public static string GetTenantGroupName(Guid tenantId) => $"tenant:{tenantId:N}";
+    public static string GetCompanyGroupName(Guid tenantId, Guid companyId) => $"tenant:{tenantId}:company:{companyId}";
     public static string GetDeviceGroupName(Guid tenantId, Guid deviceId) => $"tenant:{tenantId:N}:device:{deviceId:N}";
+
+    public static IReadOnlyList<string> GetTargetGroups(Guid tenantId, Guid? companyId)
+    {
+        var tenantGroup = GetTenantGroupName(tenantId);
+        return companyId.HasValue && companyId.Value != Guid.Empty
+            ? [tenantGroup, GetCompanyGroupName(tenantId, companyId.Value)]
+            : [tenantGroup];
+    }
 }

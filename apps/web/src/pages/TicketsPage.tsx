@@ -68,7 +68,9 @@ function formatMessageTime(value?: string | null): string {
 }
 
 export function TicketsPage() {
-  const { user, selectedCompanyId } = useAuth();
+  const { user, selectedCompanyId, hasPermission } = useAuth();
+  const canRemoteConnect = hasPermission('remote.connect');
+  const canManageTicketStatus = hasPermission('devices.manage') || hasPermission('alerts.manage');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -573,38 +575,44 @@ export function TicketsPage() {
                   </div>
                 </div>
 
-                {/* Ações rápidas: Conectar Remoto + Seletor de Status */}
+                {/* Ações rápidas: Conectar Remoto + Seletor/Badge de Status */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/devices/${activeTicket.deviceId}/remote`)}
-                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-                    title={`Iniciar acesso remoto em ${activeTicket.deviceHostname}`}
-                  >
-                    <ScreenShare className="h-4 w-4" />
-                    Conectar Remoto
-                  </button>
-
-                  <div className="flex items-center gap-1.5">
-                    <label htmlFor="ticket-status-select" className="sr-only">
-                      Status do chamado
-                    </label>
-                    <select
-                      id="ticket-status-select"
-                      value={activeTicket.status}
-                      disabled={updateStatusMutation.isPending}
-                      onChange={(e) =>
-                        updateStatusMutation.mutate(e.target.value as SupportTicketStatus)
-                      }
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  {canRemoteConnect && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/devices/${activeTicket.deviceId}/remote`)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                      title={`Iniciar acesso remoto em ${activeTicket.deviceHostname}`}
                     >
-                      {ALL_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {TICKET_STATUS_LABEL[st]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      <ScreenShare className="h-4 w-4" />
+                      Conectar Remoto
+                    </button>
+                  )}
+
+                  {canManageTicketStatus ? (
+                    <div className="flex items-center gap-1.5">
+                      <label htmlFor="ticket-status-select" className="sr-only">
+                        Status do chamado
+                      </label>
+                      <select
+                        id="ticket-status-select"
+                        value={activeTicket.status}
+                        disabled={updateStatusMutation.isPending}
+                        onChange={(e) =>
+                          updateStatusMutation.mutate(e.target.value as SupportTicketStatus)
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        {ALL_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {TICKET_STATUS_LABEL[st]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <TicketStatusBadge status={activeTicket.status} className="px-2.5 py-1 text-xs" />
+                  )}
                 </div>
               </div>
 
@@ -700,7 +708,10 @@ export function TicketsPage() {
 
                 {activeTicket.status === 'Closed' && (
                   <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">
-                    Este chamado está marcado como <strong>Fechado</strong>. Você pode enviar uma mensagem ou alterar o status no seletor acima para reabri-lo.
+                    Este chamado está marcado como <strong>Fechado</strong>.{' '}
+                    {canManageTicketStatus
+                      ? 'Você pode enviar uma mensagem ou alterar o status no seletor acima para reabri-lo.'
+                      : 'Envie uma nova mensagem abaixo caso precise complementar este atendimento.'}
                   </p>
                 )}
 

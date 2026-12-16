@@ -45,7 +45,8 @@ interface OfficialResponse {
 }
 
 export function InventoryPage() {
-  const { selectedCompanyId } = useAuth();
+  const { selectedCompanyId, hasPermission } = useAuth();
+  const canManageInventory = hasPermission('inventory.approve') || hasPermission('devices.manage');
   const queryClient = useQueryClient();
 
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
@@ -280,7 +281,7 @@ export function InventoryPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-2">
-                    {!officialApproved && (
+                    {!officialApproved && canManageInventory && (
                       <button
                         type="button"
                         disabled={approveMutation.isPending}
@@ -299,14 +300,16 @@ export function InventoryPage() {
                       <QrCode className="h-4 w-4" />
                       Dados Patrimoniais
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setManualModalOpen(true)}
-                      className="iw-btn-secondary text-xs"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Componente Manual
-                    </button>
+                    {canManageInventory && (
+                      <button
+                        type="button"
+                        onClick={() => setManualModalOpen(true)}
+                        className="iw-btn-secondary text-xs"
+                      >
+                        <Plus className="h-4 w-4" />
+                        Componente Manual
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -407,9 +410,13 @@ export function InventoryPage() {
                     return (
                       <div className="p-8 text-center text-xs text-slate-500">
                         {viewTab === 'official'
-                          ? 'Nenhum componente oficial aprovado ainda. Clique em "Aprovar Inventário Inicial" para consolidar a linha de base.'
+                          ? canManageInventory
+                            ? 'Nenhum componente oficial aprovado ainda. Clique em "Aprovar Inventário Inicial" para consolidar a linha de base.'
+                            : 'O inventário oficial deste equipamento ainda está aguardando aprovação pela equipe responsável.'
                           : viewTab === 'manual'
-                            ? 'Nenhum componente manual cadastrado. Utilize o botão "Componente Manual" para registrar fontes, gabinetes, nobreaks ou monitores.'
+                            ? canManageInventory
+                              ? 'Nenhum componente manual cadastrado. Utilize o botão "Componente Manual" para registrar fontes, gabinetes, nobreaks ou monitores.'
+                              : 'Nenhum componente manual cadastrado para este equipamento.'
                             : 'Nenhum componente detectado retornado para este ativo.'}
                       </div>
                     );

@@ -111,9 +111,9 @@ public sealed class AgentIngressController(
             device.LastHighestDiskUsagePercent,
             device.LastSeenAtUtc
         };
-        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("DeviceHeartbeat", heartbeatPayload, ct);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("DeviceStatusChanged", heartbeatPayload, ct);
+        var targetGroups = TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("DeviceHeartbeat", heartbeatPayload, ct);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("DeviceStatusChanged", heartbeatPayload, ct);
 
         return Ok(new AgentHeartbeatResponse
         {
@@ -282,7 +282,8 @@ public sealed class AgentIngressController(
         var deviceGroup = TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id);
         await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryBatchReceived", telemetryPayload, ct);
         await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryReceived", telemetryPayload, ct);
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId)).SendAsync("TelemetryReceived", telemetryPayload, ct);
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId))
+            .SendAsync("TelemetryReceived", telemetryPayload, ct);
 
         return Ok(new { accepted = true, readingsIngested = request.Readings.Count });
     }
@@ -471,8 +472,8 @@ public sealed class AgentIngressController(
         var detectedChange = await changeDetectionService.DetectChangesAsync(device, hwSnapshot, request.HardwareComponents, ct);
         await alertEngine.EvaluateSecurityAndBackupAsync(device, postureRecord, backupRecords, ct);
 
-        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("InventoryUpdated", new
+        var targetGroups = TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("InventoryUpdated", new
         {
             DeviceId = device.Id,
             device.Hostname,
@@ -483,7 +484,7 @@ public sealed class AgentIngressController(
 
         if (detectedChange is not null)
         {
-            await hubContext.Clients.Group(tenantGroup).SendAsync("HardwareChangeDetected", new
+            await hubContext.Clients.Groups(targetGroups).SendAsync("HardwareChangeDetected", new
             {
                 ChangeId = detectedChange.Id,
                 DeviceId = device.Id,
@@ -653,7 +654,8 @@ public sealed class AgentIngressController(
         };
         var deviceGroup = TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id);
         await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryReceived", payload, ct);
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId)).SendAsync("TelemetryReceived", payload, ct);
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId))
+            .SendAsync("TelemetryReceived", payload, ct);
 
         return Ok(new { accepted = true, disksIngested = processedDisks.Count });
     }
@@ -751,7 +753,7 @@ public sealed class AgentIngressController(
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
 
         var now = DateTimeOffset.UtcNow;
-        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
+        var targetGroups = TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId);
 
         if (!request.ForceNew)
         {
@@ -789,7 +791,7 @@ public sealed class AgentIngressController(
 
                     await db.SaveChangesAsync(ct);
 
-                    await hubContext.Clients.Group(tenantGroup)
+                    await hubContext.Clients.Groups(targetGroups)
                         .SendAsync("SupportTicketMessage", ToMessageDto(appendedMessage), ct);
                 }
 
@@ -903,7 +905,7 @@ public sealed class AgentIngressController(
         await db.SaveChangesAsync(ct);
 
         var summaryDto = ToSummaryDto(ticket, device.Hostname, device.Company?.Name);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("SupportTicketOpened", summaryDto, ct);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("SupportTicketOpened", summaryDto, ct);
 
         return Ok(new SupportTicketDetailDto
         {
@@ -1028,7 +1030,7 @@ public sealed class AgentIngressController(
         await db.SaveChangesAsync(ct);
 
         var messageDto = ToMessageDto(message);
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId))
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(agent.TenantId, ticket.CompanyId))
             .SendAsync("SupportTicketMessage", messageDto, ct);
 
         return Ok(messageDto);

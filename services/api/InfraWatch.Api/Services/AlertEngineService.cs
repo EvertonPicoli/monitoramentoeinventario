@@ -467,9 +467,9 @@ public sealed class AlertEngineService(
             alert.Category,
             alert.OpenedAtUtc
         };
-        var tenantGroup = TelemetryHub.GetTenantGroupName(device.TenantId);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("AlertOpened", alertPayload, ct);
-        await hubContext.Clients.Group(tenantGroup).SendAsync("AlertCreated", alertPayload, ct);
+        var targetGroups = TelemetryHub.GetTargetGroups(device.TenantId, device.CompanyId);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("AlertOpened", alertPayload, ct);
+        await hubContext.Clients.Groups(targetGroups).SendAsync("AlertCreated", alertPayload, ct);
     }
 
     private async Task AutoResolveAlertAsync(Guid deviceId, string deduplicationKey, string note, CancellationToken ct)

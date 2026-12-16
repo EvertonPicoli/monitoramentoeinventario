@@ -48,6 +48,8 @@ interface NavItem {
   label: string;
   to: string;
   icon: React.ComponentType<{ className?: string }>;
+  permission?: string;
+  distributorOnly?: boolean;
 }
 
 interface NavGroup {
@@ -61,20 +63,20 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Visão Geral', to: '/', icon: LayoutDashboard },
       { label: 'Equipamentos', to: '/devices', icon: Monitor },
-      { label: 'Monitoramento', to: '/monitoring', icon: Activity },
-      { label: 'Sensores', to: '/sensors', icon: Cpu },
+      { label: 'Monitoramento', to: '/monitoring', icon: Activity, distributorOnly: true },
+      { label: 'Sensores', to: '/sensors', icon: Cpu, distributorOnly: true },
       { label: 'Alertas', to: '/alerts', icon: Bell },
       { label: 'Chamados', to: '/tickets', icon: Headset },
-      { label: 'Eventos', to: '/events', icon: ScrollText },
-      { label: 'Diagnósticos', to: '/diagnostics', icon: Stethoscope },
-      { label: 'IA & Aprendizado', to: '/ai-knowledge', icon: BrainCircuit },
+      { label: 'Eventos', to: '/events', icon: ScrollText, distributorOnly: true },
+      { label: 'Diagnósticos', to: '/diagnostics', icon: Stethoscope, distributorOnly: true },
+      { label: 'IA & Aprendizado', to: '/ai-knowledge', icon: BrainCircuit, distributorOnly: true },
     ],
   },
   {
     title: 'Patrimônio & Inventário',
     items: [
-      { label: 'Empresas', to: '/companies', icon: Building2 },
-      { label: 'Unidades', to: '/sites', icon: MapPin },
+      { label: 'Empresas', to: '/companies', icon: Building2, permission: 'companies.manage', distributorOnly: true },
+      { label: 'Unidades', to: '/sites', icon: MapPin, permission: 'companies.manage', distributorOnly: true },
       { label: 'Inventário', to: '/inventory', icon: HardDrive },
       { label: 'Alterações de Hardware', to: '/changes', icon: GitCompareArrows },
       { label: 'Software', to: '/software', icon: AppWindow },
@@ -85,26 +87,39 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: 'Operações',
     items: [
-      { label: 'Serviços', to: '/services', icon: ServerCog },
-      { label: 'Backups', to: '/backups', icon: DatabaseBackup },
+      { label: 'Serviços', to: '/services', icon: ServerCog, distributorOnly: true },
+      { label: 'Backups', to: '/backups', icon: DatabaseBackup, distributorOnly: true },
       { label: 'Relatórios', to: '/reports', icon: FileBarChart2 },
-      { label: 'Agentes', to: '/agents', icon: Radio },
+      { label: 'Agentes', to: '/agents', icon: Radio, permission: 'agents.manage', distributorOnly: true },
     ],
   },
   {
     title: 'Administração',
     items: [
-      { label: 'Usuários', to: '/users', icon: Users },
-      { label: 'Auditoria', to: '/audit', icon: ClipboardList },
-      { label: 'Configurações', to: '/settings', icon: Settings },
+      { label: 'Usuários', to: '/users', icon: Users, permission: 'users.manage', distributorOnly: true },
+      { label: 'Auditoria', to: '/audit', icon: ClipboardList, permission: 'audit.read', distributorOnly: true },
+      { label: 'Configurações', to: '/settings', icon: Settings, permission: 'settings.manage', distributorOnly: true },
     ],
   },
 ];
 
 export function AppLayout() {
-  const { user, logout, selectedCompanyId, setSelectedCompanyId } = useAuth();
+  const { user, logout, selectedCompanyId, setSelectedCompanyId, hasPermission, isClientPortal } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+
+  const hasFixedCompany = Boolean(user && !user.isSuperAdmin && user.companyId);
+
+  const visibleNavGroups = useMemo(() => {
+    return NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (isClientPortal && item.distributorOnly) return false;
+        if (item.permission && !hasPermission(item.permission)) return false;
+        return true;
+      }),
+    })).filter((group) => group.items.length > 0);
+  }, [isClientPortal, hasPermission]);
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -120,6 +135,7 @@ export function AppLayout() {
       const res = await api.get<Company[] | { items: Company[] }>('/api/v1/companies');
       return Array.isArray(res) ? res : res?.items ?? [];
     },
+    enabled: !hasFixedCompany || !user?.companyName,
     staleTime: 60_000,
     retry: 1,
   });
@@ -229,7 +245,7 @@ export function AppLayout() {
             <div className="min-w-0">
               <p className="truncate text-sm font-bold tracking-tight text-white">InfraWatch</p>
               <p className="truncate text-[10px] font-medium uppercase tracking-widest text-slate-400">
-                Enterprise
+                {isClientPortal ? 'Portal do Cliente' : 'Enterprise'}
               </p>
             </div>
           )}
@@ -257,7 +273,7 @@ export function AppLayout() {
 
       {/* Navigation */}
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Navegação principal">
-        {NAV_GROUPS.map((group) => (
+        {visibleNavGroups.map((group) => (
           <div key={group.title}>
             {!collapsed && (
               <p className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -377,23 +393,42 @@ export function AppLayout() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            {/* Global Company Filter */}
-            <div className="hidden items-center gap-1.5 md:flex">
-              <Building2 className="h-4 w-4 text-slate-400" />
-              <select
-                aria-label="Filtrar por empresa"
-                value={selectedCompanyId}
-                onChange={(e) => setSelectedCompanyId(e.target.value)}
-                className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            {/* Global Company Filter or Fixed Client Company Badge */}
+            {hasFixedCompany ? (
+              <div
+                className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800/80 md:flex"
+                title={user?.companyName || companies[0]?.name || 'Minha Empresa'}
               >
-                <option value="">Todas as empresas</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <Building2 className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
+                <div className="min-w-0 leading-tight">
+                  <p className="max-w-[200px] truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {user?.companyName || companies[0]?.name || 'Minha Empresa'}
+                  </p>
+                  {isClientPortal && (
+                    <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Portal do Cliente
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="hidden items-center gap-1.5 md:flex">
+                <Building2 className="h-4 w-4 text-slate-400" />
+                <select
+                  aria-label="Filtrar por empresa"
+                  value={selectedCompanyId}
+                  onChange={(e) => setSelectedCompanyId(e.target.value)}
+                  className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="">Todas as empresas</option>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* SignalR Indicator */}
             <div
@@ -439,7 +474,9 @@ export function AppLayout() {
                   <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                     {user?.isSuperAdmin
                       ? 'Superadministrador'
-                      : user?.roles?.[0] || user?.role || 'Usuário'}
+                      : isClientPortal
+                        ? 'Portal do Cliente'
+                        : user?.roles?.[0] || user?.role || 'Usuário'}
                   </p>
                 </div>
               </button>
@@ -456,17 +493,19 @@ export function AppLayout() {
                         {user?.email}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        navigate('/settings');
-                      }}
-                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <Settings className="h-4 w-4" />
-                      Configurações
-                    </button>
+                    {hasPermission('settings.manage') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          navigate('/settings');
+                        }}
+                        className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Settings className="h-4 w-4" />
+                        Configurações
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

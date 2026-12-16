@@ -80,7 +80,7 @@ public sealed class InventoryApprovalService(
         await auditService.RecordAsync("OFFICIAL_INVENTORY_APPROVED", nameof(OfficialInventory), official.Id.ToString(),
             new { device.Id, device.Hostname, ComponentCount = components.Count }, device.TenantId, ct);
 
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(device.TenantId))
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(device.TenantId, device.CompanyId))
             .SendAsync("InventoryUpdated", new { DeviceId = device.Id, device.Hostname, Version = official.CurrentVersion, UpdatedAtUtc = now }, ct);
 
         return official;
@@ -155,7 +155,7 @@ public sealed class InventoryApprovalService(
             new { change.DeviceId, request.Reason, request.ResponsiblePerson, NewOfficialVersion = official?.CurrentVersion },
             change.TenantId, ct);
 
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(change.TenantId))
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(change.TenantId, change.Device?.CompanyId))
             .SendAsync("InventoryUpdated", new { change.DeviceId, Version = official?.CurrentVersion, ChangeId = change.Id, UpdatedAtUtc = now }, ct);
 
         return change;

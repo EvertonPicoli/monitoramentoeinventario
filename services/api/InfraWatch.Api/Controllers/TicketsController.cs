@@ -145,7 +145,7 @@ public sealed class TicketsController(
         await db.SaveChangesAsync(ct);
 
         var messageDto = ToMessageDto(message);
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(ticket.TenantId))
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(ticket.TenantId, ticket.CompanyId))
             .SendAsync("SupportTicketMessage", messageDto, ct);
 
         return Ok(messageDto);
@@ -236,7 +236,7 @@ public sealed class TicketsController(
             ct: ct);
 
         var summaryDto = ToSummaryDto(ticket);
-        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(ticket.TenantId))
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(ticket.TenantId, ticket.CompanyId))
             .SendAsync("SupportTicketUpdated", summaryDto, ct);
 
         return Ok(summaryDto);

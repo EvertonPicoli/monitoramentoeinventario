@@ -186,7 +186,15 @@ public sealed class AuthService(
                 .FirstOrDefaultAsync(u => u.Id == userId, ct)
                 ?? throw new DomainException("USER_NOT_FOUND", "Usuário não encontrado.", StatusCodes.Status404NotFound);
 
-            return BuildProfile(user);
+            var companyName = user.CompanyId.HasValue
+                ? await db.Companies
+                    .AsNoTracking()
+                    .Where(c => c.Id == user.CompanyId.Value)
+                    .Select(c => c.Name)
+                    .FirstOrDefaultAsync(ct)
+                : null;
+
+            return BuildProfile(user, companyName);
         }
     }
 
@@ -301,7 +309,15 @@ public sealed class AuthService(
                         .ThenInclude(rp => rp.Permission)
             .FirstAsync(u => u.Id == user.Id, ct);
 
-        var profile = BuildProfile(loadedUser);
+        var companyName = loadedUser.CompanyId.HasValue
+            ? await db.Companies
+                .AsNoTracking()
+                .Where(c => c.Id == loadedUser.CompanyId.Value)
+                .Select(c => c.Name)
+                .FirstOrDefaultAsync(ct)
+            : null;
+
+        var profile = BuildProfile(loadedUser, companyName);
         var now = DateTimeOffset.UtcNow;
         var expires = now.AddMinutes(Math.Max(5, _jwt.AccessTokenMinutes));
 
@@ -360,7 +376,7 @@ public sealed class AuthService(
         };
     }
 
-    private static UserProfileDto BuildProfile(User user)
+    private static UserProfileDto BuildProfile(User user, string? companyName)
     {
         var roles = user.UserRoles
             .Where(ur => ur.Role is not null)
@@ -383,6 +399,7 @@ public sealed class AuthService(
             Id = user.Id,
             TenantId = user.TenantId,
             CompanyId = user.CompanyId,
+            CompanyName = companyName,
             FullName = user.FullName,
             Email = user.Email,
             IsSuperAdmin = user.IsSuperAdmin,

@@ -92,6 +92,13 @@ public static class DbInitializer
                 {
                     Permissions.DashboardView, Permissions.CompaniesRead, Permissions.DevicesRead,
                     Permissions.SensorsRead, Permissions.InventoryRead, Permissions.AlertsRead
+                }),
+
+            (RoleCodes.ClientPortal, "Portal do Cliente", "Acesso simplificado da empresa cliente: visão geral, equipamentos, inventário, garantias, alertas, chamados e relatórios da própria empresa",
+                new[]
+                {
+                    Permissions.DevicesRead, Permissions.SensorsRead, Permissions.InventoryRead,
+                    Permissions.ChangesRead, Permissions.AlertsRead, Permissions.ReportsExport
                 })
         };
 

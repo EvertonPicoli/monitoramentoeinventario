@@ -96,6 +96,9 @@ public sealed class AdminController(
                 throw new DomainException("COMPANY_NOT_FOUND", "Empresa informada não encontrada.", StatusCodes.Status404NotFound);
         }
 
+        if (role.Code == RoleCodes.ClientPortal && !effectiveCompanyId.HasValue)
+            throw new DomainException("COMPANY_REQUIRED", "Usuários do Portal do Cliente devem estar vinculados a uma empresa.", StatusCodes.Status400BadRequest);
+
         var user = new User
         {
             TenantId = tenantContext.TenantId.Value,

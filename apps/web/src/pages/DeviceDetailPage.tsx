@@ -15,6 +15,7 @@ import {
   Thermometer,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   cn,
   COMPONENT_CATEGORY_LABEL,
@@ -142,8 +143,16 @@ interface WarrantyRecordDto {
 
 export function DeviceDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { hasPermission } = useAuth();
+  const canRemoteConnect = hasPermission('remote.connect');
+  const canManageSettings = hasPermission('devices.manage') || hasPermission('settings.manage');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+
+  const visibleTabs = useMemo(
+    () => DEVICE_TABS.filter((tab) => tab.id !== 'settings' || canManageSettings),
+    [canManageSettings]
+  );
 
   const [activeTab, setActiveTab] = useState<DeviceTabId>('overview');
   const [period, setPeriod] = useState<TimeRangePreset>('24h');
@@ -370,7 +379,7 @@ export function DeviceDetailPage() {
         return [];
       }
     },
-    enabled: Boolean(id),
+    enabled: Boolean(id) && canRemoteConnect,
     refetchInterval: 15_000,
   });
 
@@ -387,7 +396,7 @@ export function DeviceDetailPage() {
         return [];
       }
     },
-    enabled: Boolean(id),
+    enabled: Boolean(id) && canRemoteConnect,
     refetchInterval: 30_000,
   });
 
@@ -590,32 +599,34 @@ export function DeviceDetailPage() {
 
           {/* Remote Connect + Period Selector */}
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => navigate(`/devices/${device.id}/remote`)}
-              className={cn(
-                'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2',
-                isRemoteReady
-                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
-                  : 'bg-brand-600 text-white shadow-sm hover:bg-brand-700 focus:ring-brand-500/30'
-              )}
-            >
-              <Monitor className="h-4 w-4" />
-              <span>Conectar (Acesso Remoto)</span>
-              <span
+            {canRemoteConnect && (
+              <button
+                type="button"
+                onClick={() => navigate(`/devices/${device.id}/remote`)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
+                  'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2',
                   isRemoteReady
-                    ? 'bg-emerald-500/30 text-white'
-                    : 'bg-white/15 text-white/90'
+                    ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus:ring-emerald-500/30'
+                    : 'bg-brand-600 text-white shadow-sm hover:bg-brand-700 focus:ring-brand-500/30'
                 )}
               >
-                {isRemoteReady && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-200 animate-pulse" />
-                )}
-                {isRemoteReady ? 'Pronto' : 'Offline'}
-              </span>
-            </button>
+                <Monitor className="h-4 w-4" />
+                <span>Conectar (Acesso Remoto)</span>
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
+                    isRemoteReady
+                      ? 'bg-emerald-500/30 text-white'
+                      : 'bg-white/15 text-white/90'
+                  )}
+                >
+                  {isRemoteReady && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-200 animate-pulse" />
+                  )}
+                  {isRemoteReady ? 'Pronto' : 'Offline'}
+                </span>
+              </button>
+            )}
 
             <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
               {PERIODS.map((p) => (
@@ -678,10 +689,10 @@ export function DeviceDetailPage() {
         </div>
       </div>
 
-      {/* 21 Organized Tabs */}
+      {/* Organized Tabs */}
       <div className="iw-card overflow-x-auto px-2 py-2">
         <div className="flex min-w-max items-center gap-1" role="tablist">
-          {DEVICE_TABS.map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -804,85 +815,87 @@ export function DeviceDetailPage() {
           </div>
 
           {/* Últimas Sessões de Acesso Remoto */}
-          <div className="iw-card overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <History className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Últimas Sessões de Acesso Remoto
-                </h2>
+          {canRemoteConnect && (
+            <div className="iw-card overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Últimas Sessões de Acesso Remoto
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/devices/${device.id}/remote`)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:text-brand-300"
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  Abrir Console Remoto
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate(`/devices/${device.id}/remote`)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:text-brand-300"
-              >
-                <Monitor className="h-3.5 w-3.5" />
-                Abrir Console Remoto
-              </button>
-            </div>
 
-            {remoteSessionsQuery.isLoading ? (
-              <div className="p-5 text-xs text-slate-500">Carregando histórico de sessões remotas...</div>
-            ) : (remoteSessionsQuery.data?.length ?? 0) === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                Nenhuma sessão de acesso remoto registrada para este equipamento até o momento.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">Operador</th>
-                      <th className="px-4 py-2.5 font-semibold">Status</th>
-                      <th className="px-4 py-2.5 font-semibold">Início</th>
-                      <th className="px-4 py-2.5 font-semibold">Término</th>
-                      <th className="px-4 py-2.5 font-semibold">IP Origem</th>
-                      <th className="px-4 py-2.5 font-semibold">Frames / Eventos</th>
-                      <th className="px-4 py-2.5 font-semibold">Motivo</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {remoteSessionsQuery.data!.slice(0, 10).map((session) => {
-                      const statusMeta = REMOTE_STATUS_META[session.status] ?? REMOTE_STATUS_META.Ended;
-                      return (
-                        <tr key={session.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-slate-100">
-                            {session.initiatedByUserName || 'Operador'}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <span
-                              className={cn(
-                                'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
-                                statusMeta.className
-                              )}
-                            >
-                              {statusMeta.label}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
-                            {formatDateTime(session.startedAtUtc)}
-                          </td>
-                          <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
-                            {session.endedAtUtc ? formatDateTime(session.endedAtUtc) : '—'}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-xs text-slate-500">
-                            {session.clientIpAddress || '—'}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                            {(session.framesRelayed ?? 0).toLocaleString('pt-BR')} / {(session.inputEventsRelayed ?? 0).toLocaleString('pt-BR')}
-                          </td>
-                          <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">
-                            {session.endReason || '—'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+              {remoteSessionsQuery.isLoading ? (
+                <div className="p-5 text-xs text-slate-500">Carregando histórico de sessões remotas...</div>
+              ) : (remoteSessionsQuery.data?.length ?? 0) === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Nenhuma sessão de acesso remoto registrada para este equipamento até o momento.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">Operador</th>
+                        <th className="px-4 py-2.5 font-semibold">Status</th>
+                        <th className="px-4 py-2.5 font-semibold">Início</th>
+                        <th className="px-4 py-2.5 font-semibold">Término</th>
+                        <th className="px-4 py-2.5 font-semibold">IP Origem</th>
+                        <th className="px-4 py-2.5 font-semibold">Frames / Eventos</th>
+                        <th className="px-4 py-2.5 font-semibold">Motivo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {remoteSessionsQuery.data!.slice(0, 10).map((session) => {
+                        const statusMeta = REMOTE_STATUS_META[session.status] ?? REMOTE_STATUS_META.Ended;
+                        return (
+                          <tr key={session.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-slate-100">
+                              {session.initiatedByUserName || 'Operador'}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={cn(
+                                  'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                                  statusMeta.className
+                                )}
+                              >
+                                {statusMeta.label}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
+                              {formatDateTime(session.startedAtUtc)}
+                            </td>
+                            <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600 dark:text-slate-400">
+                              {session.endedAtUtc ? formatDateTime(session.endedAtUtc) : '—'}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-xs text-slate-500">
+                              {session.clientIpAddress || '—'}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                              {(session.framesRelayed ?? 0).toLocaleString('pt-BR')} / {(session.inputEventsRelayed ?? 0).toLocaleString('pt-BR')}
+                            </td>
+                            <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                              {session.endReason || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1269,7 +1282,7 @@ export function DeviceDetailPage() {
         )
       )}
 
-      {activeTab === 'settings' && (
+      {activeTab === 'settings' && canManageSettings && (
         <div className="space-y-6">
           <div className="iw-card max-w-2xl p-6">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">

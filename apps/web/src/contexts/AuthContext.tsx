@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, getAccessToken, getStoredUser, onUnauthorized, setAccessToken, setStoredUser } from '@/lib/api';
 import type { AuthResponse, AuthUser } from '@/types/api';
 
@@ -29,6 +29,8 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   selectedCompanyId: string;
   setSelectedCompanyId: (companyId: string) => void;
+  hasPermission: (permission: string) => boolean;
+  isClientPortal: boolean;
   loginSuccess: (response: AuthResponse) => void;
   logout: () => void;
 }
@@ -42,7 +44,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return getStoredUser<AuthUser>();
   });
 
-  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('');
+  const [selectedCompanyId, setSelectedCompanyIdState] = useState<string>(() => {
+    const token = getAccessToken();
+    if (!token) return '';
+    const stored = getStoredUser<AuthUser>();
+    if (stored && !stored.isSuperAdmin && stored.companyId) {
+      return stored.companyId;
+    }
+    return '';
+  });
+
+  const hasPermission = useCallback(
+    (permission: string): boolean => {
+      if (!user) return false;
+      if (user.isSuperAdmin) return true;
+      return Boolean(user.permissions?.includes(permission));
+    },
+    [user]
+  );
+
+  const isClientPortal = useMemo(() => {
+    return Boolean(
+      user &&
+        !user.isSuperAdmin &&
+        (user.roles?.includes('CLIENT_PORTAL') ||
+          (user.companyId && !hasPermission('companies.manage') && !hasPermission('agents.manage')))
+    );
+  }, [user, hasPermission]);
+
+  const setSelectedCompanyId = useCallback(
+    (companyId: string) => {
+      if (user && !user.isSuperAdmin && user.companyId) {
+        setSelectedCompanyIdState(user.companyId);
+        return;
+      }
+      setSelectedCompanyIdState(companyId);
+    },
+    [user]
+  );
+
+  useEffect(() => {
+    if (user && !user.isSuperAdmin && user.companyId) {
+      setSelectedCompanyIdState(user.companyId);
+    }
+  }, [user]);
 
   const logout = useCallback(() => {
     const token = getAccessToken();
@@ -58,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStoredRefreshToken(null);
     setStoredUser(null);
     setUser(null);
-    setSelectedCompanyId('');
+    setSelectedCompanyIdState('');
   }, []);
 
   const loginSuccess = useCallback((response: AuthResponse) => {
@@ -68,13 +113,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setStoredUser(response.user);
     setUser(response.user);
+    if (!response.user.isSuperAdmin && response.user.companyId) {
+      setSelectedCompanyIdState(response.user.companyId);
+    } else {
+      setSelectedCompanyIdState('');
+    }
   }, []);
 
   useEffect(() => {
     return onUnauthorized(() => {
       setStoredRefreshToken(null);
       setUser(null);
-      setSelectedCompanyId('');
+      setSelectedCompanyIdState('');
     });
   }, []);
 
@@ -85,6 +135,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: Boolean(user && getAccessToken()),
         selectedCompanyId,
         setSelectedCompanyId,
+        hasPermission,
+        isClientPortal,
         loginSuccess,
         logout,
       }}

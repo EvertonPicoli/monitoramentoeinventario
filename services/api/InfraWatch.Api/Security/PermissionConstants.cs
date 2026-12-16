@@ -9,6 +9,7 @@ public static class RoleCodes
     public const string AssetManager = "ASSET_MANAGER";
     public const string Auditor = "AUDITOR";
     public const string Viewer = "VIEWER";
+    public const string ClientPortal = "CLIENT_PORTAL";
 }
 
 public static class Permissions
