@@ -10,6 +10,8 @@ import type {
   HardwareComponentCategory,
   SensorAvailabilityState,
   SensorCategory,
+  SupportTicketPriority,
+  SupportTicketStatus,
 } from '@/types/api';
 
 export function cn(...inputs: ClassValue[]): string {
@@ -196,6 +198,21 @@ export const SENSOR_AVAILABILITY_LABEL: Record<SensorAvailabilityState, string> 
   ReadError: 'Erro de Leitura',
   InvalidReading: 'Leitura Inválida',
   StaleReading: 'Leitura Antiga',
+};
+
+export const TICKET_STATUS_LABEL: Record<SupportTicketStatus, string> = {
+  Open: 'Aberto',
+  InProgress: 'Em Atendimento',
+  WaitingUser: 'Aguardando Usuário',
+  Resolved: 'Resolvido',
+  Closed: 'Fechado',
+};
+
+export const TICKET_PRIORITY_LABEL: Record<SupportTicketPriority, string> = {
+  Low: 'Baixa',
+  Normal: 'Normal',
+  High: 'Alta',
+  Urgent: 'Urgente',
 };
 
 export function healthScoreColor(score: number): string {

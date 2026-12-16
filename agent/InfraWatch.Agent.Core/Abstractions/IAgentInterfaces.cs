@@ -1,6 +1,7 @@
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Storage;
+using InfraWatch.Contracts.Tickets;
 
 namespace InfraWatch.Agent.Core.Abstractions;
 
@@ -88,5 +89,9 @@ public interface IAgentTransport
     Task SendDiagnosticsAsync(AgentIdentity identity, AgentDiagnosticsRequest request, CancellationToken cancellationToken = default);
     Task SendDiskHealthAsync(DiskHealthBatchRequest request, AgentIdentity identity, CancellationToken cancellationToken = default);
     Task SendUpdateStatusAsync(AgentIdentity identity, AgentUpdateStatusRequest request, CancellationToken cancellationToken = default);
+    Task<SupportTicketDetailDto> OpenSupportTicketAsync(AgentIdentity identity, OpenSupportTicketRequest request, CancellationToken cancellationToken = default);
+    Task<SupportTicketDetailDto?> GetActiveSupportTicketAsync(AgentIdentity identity, CancellationToken cancellationToken = default);
+    Task<SupportTicketDetailDto> GetSupportTicketDetailAsync(AgentIdentity identity, Guid ticketId, CancellationToken cancellationToken = default);
+    Task<SupportTicketMessageDto> SendSupportTicketMessageAsync(AgentIdentity identity, Guid ticketId, SendTicketMessageRequest request, CancellationToken cancellationToken = default);
     Task<bool> CheckConnectivityAsync(CancellationToken cancellationToken = default);
 }

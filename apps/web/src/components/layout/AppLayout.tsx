@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   AppWindow,
+  ArrowRight,
   Bell,
   Building2,
   ChevronLeft,
@@ -15,6 +16,7 @@ import {
   FileCheck2,
   GitCompareArrows,
   HardDrive,
+  Headset,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -29,16 +31,17 @@ import {
   ShieldCheck,
   Stethoscope,
   Sun,
+  User,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { useTelemetryHub } from '@/lib/signalr';
+import { TICKET_ALERT_EVENT_NAME, useTelemetryHub } from '@/lib/signalr';
 import { cn } from '@/lib/format';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
-import type { Company } from '@/types/api';
+import type { Company, SupportTicketRealtimeAlert, SupportTicketSummary } from '@/types/api';
 
 interface NavItem {
   label: string;
@@ -60,6 +63,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Monitoramento', to: '/monitoring', icon: Activity },
       { label: 'Sensores', to: '/sensors', icon: Cpu },
       { label: 'Alertas', to: '/alerts', icon: Bell },
+      { label: 'Chamados', to: '/tickets', icon: Headset },
       { label: 'Eventos', to: '/events', icon: ScrollText },
       { label: 'Diagnósticos', to: '/diagnostics', icon: Stethoscope },
     ],
@@ -104,6 +108,7 @@ export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [ticketAlerts, setTicketAlerts] = useState<SupportTicketRealtimeAlert[]>([]);
 
   const realtime = useTelemetryHub(true, user?.tenantId);
 
@@ -116,6 +121,61 @@ export function AppLayout() {
     staleTime: 60_000,
     retry: 1,
   });
+
+  const ticketsBadgeQuery = useQuery({
+    queryKey: ['tickets', 'nav-badge', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<SupportTicketSummary[] | { items?: SupportTicketSummary[] }>(
+        '/api/v1/tickets',
+        { companyId: selectedCompanyId || undefined }
+      );
+      if (Array.isArray(res)) return res;
+      return Array.isArray(res?.items) ? res.items : [];
+    },
+    refetchInterval: 15_000,
+    retry: 1,
+  });
+
+  const { pendingTicketsBadgeCount, openTicketsCount, unreadTicketMessagesCount } = useMemo(() => {
+    const list = ticketsBadgeQuery.data ?? [];
+    const open = list.filter((t) => t.status === 'Open').length;
+    const unreadMsgs = list.reduce((sum, t) => sum + (t.unreadForTechCount || 0), 0);
+    const needingAttention = list.filter(
+      (t) => t.status === 'Open' || (t.unreadForTechCount || 0) > 0
+    ).length;
+    return {
+      pendingTicketsBadgeCount: Math.max(needingAttention, unreadMsgs > 0 ? unreadMsgs : open),
+      openTicketsCount: open,
+      unreadTicketMessagesCount: unreadMsgs,
+    };
+  }, [ticketsBadgeQuery.data]);
+
+  useEffect(() => {
+    const handleTicketAlert = (event: Event) => {
+      const customEvent = event as CustomEvent<SupportTicketRealtimeAlert>;
+      const detail = customEvent.detail;
+      if (!detail || !detail.ticketId) return;
+
+      setTicketAlerts((prev) => {
+        const withoutSameTicket = prev.filter((item) => item.ticketId !== detail.ticketId);
+        return [detail, ...withoutSameTicket].slice(0, 3);
+      });
+    };
+
+    window.addEventListener(TICKET_ALERT_EVENT_NAME, handleTicketAlert);
+    return () => {
+      window.removeEventListener(TICKET_ALERT_EVENT_NAME, handleTicketAlert);
+    };
+  }, []);
+
+  const dismissTicketAlert = (alertId: string) => {
+    setTicketAlerts((prev) => prev.filter((item) => item.id !== alertId));
+  };
+
+  const handleAttendTicketAlert = (alertItem: SupportTicketRealtimeAlert) => {
+    dismissTicketAlert(alertItem.id);
+    navigate(`/tickets?ticketId=${encodeURIComponent(alertItem.ticketId)}`);
+  };
 
   const companies = companiesQuery.data ?? [];
 
@@ -205,16 +265,24 @@ export function AppLayout() {
             <ul className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
+                const isTicketsItem = item.to === '/tickets';
+                const showTicketBadge = isTicketsItem && pendingTicketsBadgeCount > 0;
                 return (
                   <li key={item.to}>
                     <NavLink
                       to={item.to}
                       end={item.to === '/'}
                       onClick={() => setMobileOpen(false)}
-                      title={collapsed ? item.label : undefined}
+                      title={
+                        collapsed
+                          ? showTicketBadge
+                            ? `${item.label} (${openTicketsCount} abertos · ${unreadTicketMessagesCount} não lidas)`
+                            : item.label
+                          : undefined
+                      }
                       className={({ isActive }) =>
                         cn(
-                          'flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition',
+                          'relative flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition',
                           collapsed && 'justify-center px-2',
                           isActive
                             ? 'bg-brand-600 text-white shadow-sm'
@@ -223,7 +291,24 @@ export function AppLayout() {
                       }
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
+                      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
+                      {showTicketBadge && !collapsed && (
+                        <span
+                          className="relative inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 font-mono text-[10px] font-bold text-white shadow-sm"
+                          title={`${openTicketsCount} chamado(s) aberto(s) · ${unreadTicketMessagesCount} mensagem(ns) não lida(s)`}
+                        >
+                          <span className="absolute inset-0 animate-ping rounded-full bg-red-500 opacity-50" />
+                          <span className="relative">
+                            {pendingTicketsBadgeCount > 99 ? '99+' : pendingTicketsBadgeCount}
+                          </span>
+                        </span>
+                      )}
+                      {showTicketBadge && collapsed && (
+                        <span className="absolute right-2 top-1.5 flex h-2.5 w-2.5">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600" />
+                        </span>
+                      )}
                     </NavLink>
                   </li>
                 );
@@ -404,6 +489,92 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+
+      {/* Alertas Flutuantes Globais de Chamados em Tempo Real */}
+      {ticketAlerts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed right-4 top-20 z-50 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-3 sm:right-6"
+        >
+          {ticketAlerts.map((alertItem) => (
+            <div
+              key={alertItem.id}
+              role="alert"
+              className="pointer-events-auto overflow-hidden rounded-xl border border-red-200 bg-white shadow-2xl ring-1 ring-red-500/15 dark:border-red-900/70 dark:bg-slate-900 dark:ring-red-500/20"
+            >
+              <div className="flex items-start gap-3 p-4">
+                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600 dark:bg-red-950/70 dark:text-red-400">
+                  <span className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600" />
+                  </span>
+                  <Headset className="h-4 w-4" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wide text-red-600 dark:text-red-400">
+                        {alertItem.eventType === 'opened'
+                          ? 'Novo Chamado Aberto'
+                          : 'Nova Mensagem no Chamado'}
+                      </p>
+                      {alertItem.ticketNumber && (
+                        <p className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {alertItem.ticketNumber}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => dismissTicketAlert(alertItem.id)}
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      aria-label="Fechar alerta"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-700 dark:text-slate-200">
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <User className="h-3.5 w-3.5 text-slate-400" />
+                      {alertItem.requesterName}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand-700 dark:bg-slate-800 dark:text-brand-400">
+                      <Monitor className="h-3 w-3" />
+                      {alertItem.deviceHostname}
+                    </span>
+                  </div>
+
+                  {(alertItem.messagePreview || alertItem.subject) && (
+                    <p className="mt-1.5 line-clamp-2 text-xs text-slate-600 dark:text-slate-400">
+                      {alertItem.messagePreview || alertItem.subject}
+                    </p>
+                  )}
+
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAttendTicketAlert(alertItem)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-700"
+                    >
+                      <span>Atender Agora</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissTicketAlert(alertItem.id)}
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      Dispensar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

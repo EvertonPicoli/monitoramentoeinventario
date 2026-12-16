@@ -21,6 +21,7 @@ public sealed class MainStatusForm : Form
     private readonly TextBox _serverUrlTextBox;
     private readonly TextBox _tokenTextBox;
     private readonly Button _enrollButton;
+    private readonly Button _openSupportButton;
     private readonly Button _diagnoseButton;
     private readonly Button _minimizeButton;
     private readonly Label _feedbackLabel;
@@ -209,6 +210,20 @@ public sealed class MainStatusForm : Form
         connectGroup.Controls.Add(_feedbackLabel);
 
         // Rodapé com botões de ação
+        _openSupportButton = new Button
+        {
+            Text = "Abrir Chamado",
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            BackColor = Color.FromArgb(37, 99, 235),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Location = new Point(18, 478),
+            Size = new Size(140, 34),
+            Cursor = Cursors.Hand
+        };
+        _openSupportButton.FlatAppearance.BorderSize = 0;
+        _openSupportButton.Click += (_, _) => Program.LaunchSupportChatWindow();
+
         _diagnoseButton = new Button
         {
             Text = "Diagnóstico Local",
@@ -216,8 +231,8 @@ public sealed class MainStatusForm : Form
             BackColor = Color.White,
             ForeColor = Color.FromArgb(30, 41, 59),
             FlatStyle = FlatStyle.Flat,
-            Location = new Point(18, 478),
-            Size = new Size(155, 34),
+            Location = new Point(168, 478),
+            Size = new Size(145, 34),
             Cursor = Cursors.Hand
         };
         _diagnoseButton.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
@@ -225,13 +240,13 @@ public sealed class MainStatusForm : Form
 
         _minimizeButton = new Button
         {
-            Text = "Fechar (Minimizar para Bandeja)",
+            Text = "Minimizar para Bandeja",
             Font = new Font("Segoe UI", 9f, FontStyle.Regular),
             BackColor = Color.FromArgb(30, 41, 59),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
-            Location = new Point(296, 478),
-            Size = new Size(230, 34),
+            Location = new Point(323, 478),
+            Size = new Size(203, 34),
             Cursor = Cursors.Hand
         };
         _minimizeButton.FlatAppearance.BorderSize = 0;
@@ -240,6 +255,7 @@ public sealed class MainStatusForm : Form
         Controls.Add(headerPanel);
         Controls.Add(statusGroup);
         Controls.Add(connectGroup);
+        Controls.Add(_openSupportButton);
         Controls.Add(_diagnoseButton);
         Controls.Add(_minimizeButton);
 

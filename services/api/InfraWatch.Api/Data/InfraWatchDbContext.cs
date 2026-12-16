@@ -92,6 +92,10 @@ public sealed class InfraWatchDbContext : DbContext
     // Saúde de Discos (SMART / Bad Blocks / BitLocker)
     public DbSet<DiskHealthRecord> DiskHealthRecords => Set<DiskHealthRecord>();
 
+    // Chamados e Bate-Papo de Suporte
+    public DbSet<SupportTicket> SupportTickets => Set<SupportTicket>();
+    public DbSet<SupportTicketMessage> SupportTicketMessages => Set<SupportTicketMessage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -152,6 +156,15 @@ public sealed class InfraWatchDbContext : DbContext
         modelBuilder.Entity<AgentVersion>().HasIndex(x => x.Version).IsUnique();
         modelBuilder.Entity<RemoteSession>().HasIndex(x => new { x.TenantId, x.DeviceId, x.StartedAtUtc });
         modelBuilder.Entity<DiskHealthRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.DiskIndex });
+        modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.TicketNumber }).IsUnique();
+        modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.DeviceId, x.Status });
+        modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.CompanyId, x.Status, x.LastMessageAtUtc });
+        modelBuilder.Entity<SupportTicketMessage>().HasIndex(x => new { x.TicketId, x.SentAtUtc });
+        modelBuilder.Entity<SupportTicketMessage>()
+            .HasOne(x => x.Ticket)
+            .WithMany(x => x.Messages)
+            .HasForeignKey(x => x.TicketId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         // Global Query Filters para isolamento rigoroso de Multi-Tenancy
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())

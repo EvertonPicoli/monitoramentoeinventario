@@ -19,6 +19,7 @@ public static class DbInitializer
             await EnsureRemoteSessionsTableIfMissingAsync(db, ct);
             await EnsureDiskHealthRecordsTableIfMissingAsync(db, ct);
             await EnsureAgentConfigurationsColumnsIfMissingAsync(db, ct);
+            await EnsureSupportTicketTablesIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
@@ -254,5 +255,59 @@ public static class DbInitializer
             if (shouldClose)
                 await conn.CloseAsync();
         }
+    }
+
+    private static async Task EnsureSupportTicketTablesIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "SupportTickets" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_SupportTickets" PRIMARY KEY,
+                "TicketNumber" TEXT NOT NULL,
+                "DeviceId" TEXT NOT NULL,
+                "CompanyId" TEXT NOT NULL,
+                "RequesterName" TEXT NOT NULL,
+                "Subject" TEXT NOT NULL,
+                "Status" INTEGER NOT NULL,
+                "Priority" INTEGER NOT NULL,
+                "AssignedToUserId" TEXT NULL,
+                "AssignedToUserName" TEXT NULL,
+                "UnreadForTechCount" INTEGER NOT NULL,
+                "UnreadForUserCount" INTEGER NOT NULL,
+                "OpenedAtUtc" TEXT NOT NULL,
+                "LastMessageAtUtc" TEXT NOT NULL,
+                "ClosedAtUtc" TEXT NULL,
+                "LastMessagePreview" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_SupportTickets_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE,
+                CONSTRAINT "FK_SupportTickets_Companies_CompanyId" FOREIGN KEY ("CompanyId") REFERENCES "Companies" ("Id") ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_SupportTickets_TenantId_TicketNumber" ON "SupportTickets" ("TenantId", "TicketNumber");
+            CREATE INDEX IF NOT EXISTS "IX_SupportTickets_DeviceId" ON "SupportTickets" ("DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_SupportTickets_CompanyId" ON "SupportTickets" ("CompanyId");
+            CREATE INDEX IF NOT EXISTS "IX_SupportTickets_TenantId_DeviceId_Status" ON "SupportTickets" ("TenantId", "DeviceId", "Status");
+            CREATE INDEX IF NOT EXISTS "IX_SupportTickets_TenantId_CompanyId_Status_LastMessageAtUtc" ON "SupportTickets" ("TenantId", "CompanyId", "Status", "LastMessageAtUtc");
+
+            CREATE TABLE IF NOT EXISTS "SupportTicketMessages" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_SupportTicketMessages" PRIMARY KEY,
+                "TicketId" TEXT NOT NULL,
+                "SenderType" INTEGER NOT NULL,
+                "SenderUserId" TEXT NULL,
+                "SenderName" TEXT NOT NULL,
+                "Body" TEXT NOT NULL,
+                "SentAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_SupportTicketMessages_SupportTickets_TicketId" FOREIGN KEY ("TicketId") REFERENCES "SupportTickets" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_SupportTicketMessages_TicketId_SentAtUtc" ON "SupportTicketMessages" ("TicketId", "SentAtUtc");
+            """, ct);
     }
 }

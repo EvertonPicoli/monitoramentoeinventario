@@ -8,6 +8,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _contextMenu;
     private readonly ToolStripMenuItem _headerItem;
+    private readonly ToolStripMenuItem _openSupportChatItem;
     private readonly ToolStripMenuItem _openPanelItem;
     private readonly ToolStripMenuItem _diagnoseItem;
     private readonly ToolStripMenuItem _restartServiceItem;
@@ -27,10 +28,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             Font = new Font("Segoe UI", 9f, FontStyle.Bold)
         };
 
-        _openPanelItem = new ToolStripMenuItem("Abrir Painel / Configurar Conexão...")
+        _openSupportChatItem = new ToolStripMenuItem("Abrir Chamado (Suporte TI)")
         {
             Font = new Font("Segoe UI", 9f, FontStyle.Bold)
         };
+        _openSupportChatItem.Click += (_, _) => Program.LaunchSupportChatWindow();
+
+        _openPanelItem = new ToolStripMenuItem("Abrir Painel / Configurar Conexão...");
         _openPanelItem.Click += (_, _) => ShowMainForm();
 
         _diagnoseItem = new ToolStripMenuItem("Executar Diagnóstico Local");
@@ -45,6 +49,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _contextMenu = new ContextMenuStrip();
         _contextMenu.Items.Add(_headerItem);
         _contextMenu.Items.Add(new ToolStripSeparator());
+        _contextMenu.Items.Add(_openSupportChatItem);
         _contextMenu.Items.Add(_openPanelItem);
         _contextMenu.Items.Add(_diagnoseItem);
         _contextMenu.Items.Add(_restartServiceItem);

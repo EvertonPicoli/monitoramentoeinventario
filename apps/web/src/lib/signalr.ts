@@ -7,8 +7,76 @@ import {
 } from '@microsoft/signalr';
 import { useQueryClient } from '@tanstack/react-query';
 import { getAccessToken, getApiBaseUrl } from '@/lib/api';
+import type { SupportTicketRealtimeAlert } from '@/types/api';
 
 export type RealtimeStatus = 'connected' | 'reconnecting' | 'disconnected';
+
+export const TICKET_ALERT_EVENT_NAME = 'infrawatch:ticket-alert';
+
+function buildTicketRealtimeAlert(
+  eventType: 'opened' | 'message',
+  rawPayload: unknown
+): SupportTicketRealtimeAlert | null {
+  if (!rawPayload || typeof rawPayload !== 'object') return null;
+
+  const payload = rawPayload as Record<string, unknown>;
+  const nestedTicket =
+    payload.ticket && typeof payload.ticket === 'object'
+      ? (payload.ticket as Record<string, unknown>)
+      : null;
+  const nestedMessage =
+    payload.message && typeof payload.message === 'object'
+      ? (payload.message as Record<string, unknown>)
+      : null;
+
+  const senderType = String(
+    nestedMessage?.senderType ?? payload.senderType ?? ''
+  );
+
+  // Não exibe toast intrusivo quando a própria equipe técnica envia mensagem
+  if (eventType === 'message' && senderType === 'Technician') {
+    return null;
+  }
+
+  const ticketId = String(
+    nestedTicket?.id ?? payload.ticketId ?? payload.id ?? ''
+  );
+  if (!ticketId) return null;
+
+  const ticketNumber =
+    (nestedTicket?.ticketNumber ?? payload.ticketNumber) as string | undefined;
+  const requesterName = String(
+    nestedMessage?.senderName ??
+      nestedTicket?.requesterName ??
+      payload.requesterName ??
+      payload.senderName ??
+      'Usuário'
+  );
+  const deviceHostname = String(
+    nestedTicket?.deviceHostname ??
+      payload.deviceHostname ??
+      payload.hostname ??
+      'Equipamento'
+  );
+  const subject = (nestedTicket?.subject ?? payload.subject) as string | undefined;
+  const messagePreview = (nestedMessage?.body ??
+    payload.body ??
+    nestedTicket?.lastMessagePreview ??
+    payload.lastMessagePreview ??
+    payload.initialMessage) as string | undefined;
+
+  return {
+    id: `${eventType}-${ticketId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    eventType,
+    ticketId,
+    ticketNumber,
+    requesterName,
+    deviceHostname,
+    subject,
+    messagePreview,
+    receivedAt: new Date().toISOString(),
+  };
+}
 
 export function useTelemetryHub(
   enabled: boolean,
@@ -87,6 +155,43 @@ export function useTelemetryHub(
       touch();
       void queryClient.invalidateQueries({ queryKey: ['inventory'] });
       void queryClient.invalidateQueries({ queryKey: ['device-detail'] });
+    });
+
+    const invalidateTickets = () => {
+      void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      void queryClient.invalidateQueries({ queryKey: ['ticket-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    };
+
+    connection.on('SupportTicketOpened', (payload: unknown) => {
+      touch();
+      invalidateTickets();
+      const alert = buildTicketRealtimeAlert('opened', payload);
+      if (alert) {
+        window.dispatchEvent(
+          new CustomEvent<SupportTicketRealtimeAlert>(TICKET_ALERT_EVENT_NAME, {
+            detail: alert,
+          })
+        );
+      }
+    });
+
+    connection.on('SupportTicketMessage', (payload: unknown) => {
+      touch();
+      invalidateTickets();
+      const alert = buildTicketRealtimeAlert('message', payload);
+      if (alert) {
+        window.dispatchEvent(
+          new CustomEvent<SupportTicketRealtimeAlert>(TICKET_ALERT_EVENT_NAME, {
+            detail: alert,
+          })
+        );
+      }
+    });
+
+    connection.on('SupportTicketUpdated', () => {
+      touch();
+      invalidateTickets();
     });
 
     const joinTenant = async () => {

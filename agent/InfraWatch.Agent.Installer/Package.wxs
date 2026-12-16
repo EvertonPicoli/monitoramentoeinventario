@@ -3,7 +3,7 @@
 
   <Package Name="InfraWatch Enterprise Agent"
            Manufacturer="InfraWatch Enterprise"
-           Version="1.0.8.0"
+           Version="1.0.9.0"
            UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
            Scope="perMachine">
 
@@ -35,6 +35,8 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ProgramMenuCompanyFolder" Name="InfraWatch Enterprise" />
     </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
 
     <!-- Diretório de dados protegido (SYSTEM + Administrators) -->
     <ComponentGroup Id="AgentDataComponents" Directory="AGENTDATAFOLDER">
@@ -120,7 +122,7 @@
       </Files>
     </ComponentGroup>
 
-    <!-- Atalho no Menu Iniciar (ProgramMenuFolder\InfraWatch Enterprise\InfraWatch Agent.lnk) -->
+    <!-- Atalhos no Menu Iniciar (ProgramMenuFolder\InfraWatch Enterprise) -->
     <ComponentGroup Id="AgentShortcutComponents" Directory="ProgramMenuCompanyFolder">
       <Component Id="StartMenuTrayShortcutComponent" Guid="{F1C4E9A2-3B85-4D17-9E62-8A4C1F5B7D30}">
         <Shortcut Id="StartMenuTrayShortcut"
@@ -128,10 +130,34 @@
                   Description="Painel de status e configuração do InfraWatch Enterprise Agent"
                   Target="[INSTALLFOLDER]InfraWatch.Agent.Tray.exe"
                   WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="StartMenuSupportChatShortcut"
+                  Name="Abrir Chamado - Suporte TI"
+                  Description="Abrir bate-papo direto com o suporte técnico InfraWatch"
+                  Target="[INSTALLFOLDER]InfraWatch.Agent.Tray.exe"
+                  Arguments="--open-chat"
+                  WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveProgramMenuCompanyFolder" On="uninstall" />
         <RegistryValue Root="HKCU"
                        Key="Software\InfraWatch\Agent"
                        Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Atalho na Área de Trabalho para Abertura de Chamado / Suporte TI -->
+    <ComponentGroup Id="AgentDesktopShortcutComponents" Directory="DesktopFolder">
+      <Component Id="DesktopSupportChatShortcutComponent" Guid="{A7E3C914-6D20-4F8B-91C5-3E8A4B2D6F09}">
+        <Shortcut Id="DesktopSupportChatShortcut"
+                  Name="Abrir Chamado - Suporte TI"
+                  Description="Abrir bate-papo direto com o suporte técnico InfraWatch"
+                  Target="[INSTALLFOLDER]InfraWatch.Agent.Tray.exe"
+                  Arguments="--open-chat"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\InfraWatch\Agent"
+                       Name="DesktopSupportShortcut"
                        Type="integer"
                        Value="1"
                        KeyPath="yes" />
@@ -154,6 +180,7 @@
       <ComponentGroupRef Id="AgentDataComponents" />
       <ComponentGroupRef Id="AgentServiceComponents" />
       <ComponentGroupRef Id="AgentShortcutComponents" />
+      <ComponentGroupRef Id="AgentDesktopShortcutComponents" />
     </Feature>
 
   </Package>

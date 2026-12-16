@@ -229,6 +229,7 @@ export interface DashboardSummary {
     openedAtUtc?: string;
   }>;
   storageHealth?: StorageHealthSummary;
+  supportTickets?: DashboardSupportTicketsSummary;
 }
 
 export interface Company {
@@ -1027,4 +1028,68 @@ export interface UpsertAgentIntervalConfigRequest {
   securitySeconds: number;
   hardwareInventoryHours: number;
   softwareInventoryHours: number;
+}
+
+// ============================================================================
+// Chamados de Suporte & Chat ao Vivo (alinhado a SupportTicketContracts.cs)
+// ============================================================================
+
+export type SupportTicketStatus = 'Open' | 'InProgress' | 'WaitingUser' | 'Resolved' | 'Closed';
+
+export type SupportTicketPriority = 'Low' | 'Normal' | 'High' | 'Urgent';
+
+export type TicketMessageSenderType = 'EndUser' | 'Technician' | 'System';
+
+export interface SupportTicketMessage {
+  id: string;
+  ticketId: string;
+  senderType: TicketMessageSenderType;
+  senderName: string;
+  body: string;
+  sentAtUtc: string;
+}
+
+export interface SupportTicketSummary {
+  id: string;
+  ticketNumber: string;
+  deviceId: string;
+  deviceHostname: string;
+  companyId: string;
+  companyName?: string | null;
+  requesterName: string;
+  subject: string;
+  status: SupportTicketStatus;
+  priority: SupportTicketPriority;
+  assignedToUserName?: string | null;
+  unreadForTechCount: number;
+  unreadForUserCount: number;
+  openedAtUtc: string;
+  lastMessageAtUtc: string;
+  closedAtUtc?: string | null;
+  lastMessagePreview?: string | null;
+}
+
+export interface SupportTicketDetail {
+  ticket: SupportTicketSummary;
+  messages: SupportTicketMessage[];
+}
+
+export interface DashboardSupportTicketsSummary {
+  openCount: number;
+  inProgressCount?: number;
+  waitingUserCount?: number;
+  unreadMessagesCount: number;
+  recentOpenTickets?: SupportTicketSummary[];
+}
+
+export interface SupportTicketRealtimeAlert {
+  id: string;
+  eventType: 'opened' | 'message';
+  ticketId: string;
+  ticketNumber?: string;
+  requesterName: string;
+  deviceHostname: string;
+  subject?: string;
+  messagePreview?: string;
+  receivedAt: string;
 }

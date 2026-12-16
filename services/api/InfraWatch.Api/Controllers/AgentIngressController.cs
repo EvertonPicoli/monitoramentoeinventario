@@ -7,6 +7,7 @@ using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
 using InfraWatch.Contracts.Storage;
+using InfraWatch.Contracts.Tickets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -734,4 +735,333 @@ public sealed class AgentIngressController(
 
         return Ok(new { accepted = true });
     }
+
+    // ─── Chamados e Bate-Papo de Suporte em Tempo Real (Agente Windows) ──────────────
+
+    [HttpPost("tickets/open")]
+    [AgentAuth]
+    public async Task<ActionResult<SupportTicketDetailDto>> OpenSupportTicket(
+        [FromBody] OpenSupportTicketRequest request,
+        CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var device = await db.Devices
+            .Include(d => d.Company)
+            .FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var tenantGroup = TelemetryHub.GetTenantGroupName(agent.TenantId);
+
+        if (!request.ForceNew)
+        {
+            var existingTicket = await db.SupportTickets
+                .Where(t => t.DeviceId == device.Id &&
+                            (t.Status == SupportTicketStatus.Open ||
+                             t.Status == SupportTicketStatus.InProgress ||
+                             t.Status == SupportTicketStatus.WaitingUser))
+                .OrderByDescending(t => t.LastMessageAtUtc)
+                .FirstOrDefaultAsync(ct);
+
+            if (existingTicket is not null)
+            {
+                SupportTicketMessage? appendedMessage = null;
+                if (!string.IsNullOrWhiteSpace(request.InitialMessage))
+                {
+                    var body = Truncate(request.InitialMessage, 4000)!;
+                    var senderName = Truncate(request.RequesterName, 160) ?? existingTicket.RequesterName;
+                    appendedMessage = new SupportTicketMessage
+                    {
+                        TenantId = agent.TenantId,
+                        TicketId = existingTicket.Id,
+                        SenderType = TicketMessageSenderType.EndUser,
+                        SenderName = senderName,
+                        Body = body,
+                        SentAtUtc = now
+                    };
+                    db.SupportTicketMessages.Add(appendedMessage);
+
+                    existingTicket.LastMessageAtUtc = now;
+                    existingTicket.LastMessagePreview = Truncate(body, 280);
+                    existingTicket.UnreadForTechCount++;
+                    if (existingTicket.Status == SupportTicketStatus.WaitingUser)
+                        existingTicket.Status = SupportTicketStatus.Open;
+
+                    await db.SaveChangesAsync(ct);
+
+                    await hubContext.Clients.Group(tenantGroup)
+                        .SendAsync("SupportTicketMessage", ToMessageDto(appendedMessage), ct);
+                }
+
+                var existingMessages = await db.SupportTicketMessages
+                    .AsNoTracking()
+                    .Where(m => m.TicketId == existingTicket.Id)
+                    .OrderBy(m => m.SentAtUtc)
+                    .ToListAsync(ct);
+
+                return Ok(new SupportTicketDetailDto
+                {
+                    Ticket = ToSummaryDto(existingTicket, device.Hostname, device.Company?.Name),
+                    Messages = existingMessages.Select(ToMessageDto).ToList()
+                });
+            }
+        }
+
+        var existingNumbers = await db.SupportTickets
+            .AsNoTracking()
+            .Where(t => t.TenantId == agent.TenantId)
+            .Select(t => t.TicketNumber)
+            .ToListAsync(ct);
+
+        var maxSequence = 0;
+        foreach (var number in existingNumbers)
+        {
+            if (number.StartsWith("CH-", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(number[3..], out var parsed) &&
+                parsed > maxSequence)
+            {
+                maxSequence = parsed;
+            }
+        }
+
+        var ticketNumber = $"CH-{maxSequence + 1:D4}";
+        var requesterName = Truncate(request.RequesterName, 160)
+                            ?? Truncate(device.LoggedInUser, 160)
+                            ?? "Usuário da Estação";
+        var subject = Truncate(request.Subject, 240) ?? "Solicitação de Suporte";
+
+        var ticket = new SupportTicket
+        {
+            TenantId = agent.TenantId,
+            TicketNumber = ticketNumber,
+            DeviceId = device.Id,
+            CompanyId = device.CompanyId,
+            RequesterName = requesterName,
+            Subject = subject,
+            Status = SupportTicketStatus.Open,
+            Priority = Enum.IsDefined(request.Priority) ? request.Priority : SupportTicketPriority.Normal,
+            UnreadForTechCount = 1,
+            UnreadForUserCount = 0,
+            OpenedAtUtc = now,
+            LastMessageAtUtc = now
+        };
+
+        var systemMessage = new SupportTicketMessage
+        {
+            TenantId = agent.TenantId,
+            Ticket = ticket,
+            SenderType = TicketMessageSenderType.System,
+            SenderName = "InfraWatch Suporte",
+            Body = "Chamado aberto pelo usuário via área de trabalho. Um técnico foi notificado no painel InfraWatch.",
+            SentAtUtc = now
+        };
+        ticket.Messages.Add(systemMessage);
+        ticket.LastMessagePreview = Truncate(systemMessage.Body, 280);
+
+        var createdMessages = new List<SupportTicketMessage> { systemMessage };
+
+        if (!string.IsNullOrWhiteSpace(request.InitialMessage))
+        {
+            var initialBody = Truncate(request.InitialMessage, 4000)!;
+            var userMessage = new SupportTicketMessage
+            {
+                TenantId = agent.TenantId,
+                Ticket = ticket,
+                SenderType = TicketMessageSenderType.EndUser,
+                SenderName = requesterName,
+                Body = initialBody,
+                SentAtUtc = now.AddMilliseconds(1)
+            };
+            ticket.Messages.Add(userMessage);
+            ticket.LastMessageAtUtc = userMessage.SentAtUtc;
+            ticket.LastMessagePreview = Truncate(initialBody, 280);
+            createdMessages.Add(userMessage);
+        }
+
+        db.SupportTickets.Add(ticket);
+        db.AuditLogs.Add(new AuditLog
+        {
+            TenantId = agent.TenantId,
+            ActorName = requesterName,
+            Action = "SUPPORT_TICKET_OPENED",
+            EntityType = nameof(SupportTicket),
+            EntityId = ticket.Id.ToString(),
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+            CorrelationId = HttpContext.TraceIdentifier,
+            DetailsJson = JsonSerializer.Serialize(new
+            {
+                ticket.TicketNumber,
+                ticket.DeviceId,
+                device.Hostname,
+                ticket.RequesterName,
+                ticket.Subject,
+                ticket.Priority
+            }),
+            OccurredAtUtc = now
+        });
+
+        await db.SaveChangesAsync(ct);
+
+        var summaryDto = ToSummaryDto(ticket, device.Hostname, device.Company?.Name);
+        await hubContext.Clients.Group(tenantGroup).SendAsync("SupportTicketOpened", summaryDto, ct);
+
+        return Ok(new SupportTicketDetailDto
+        {
+            Ticket = summaryDto,
+            Messages = createdMessages.OrderBy(m => m.SentAtUtc).Select(ToMessageDto).ToList()
+        });
+    }
+
+    [HttpGet("tickets/active")]
+    [AgentAuth]
+    public async Task<ActionResult<SupportTicketDetailDto>> GetActiveSupportTicket(CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var ticket = await db.SupportTickets
+            .AsNoTracking()
+            .Include(t => t.Device)
+            .Include(t => t.Company)
+            .Where(t => t.DeviceId == agent.DeviceId &&
+                        (t.Status == SupportTicketStatus.Open ||
+                         t.Status == SupportTicketStatus.InProgress ||
+                         t.Status == SupportTicketStatus.WaitingUser))
+            .OrderByDescending(t => t.LastMessageAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+        if (ticket is null)
+            return NoContent();
+
+        var messages = await db.SupportTicketMessages
+            .AsNoTracking()
+            .Where(m => m.TicketId == ticket.Id)
+            .OrderBy(m => m.SentAtUtc)
+            .ToListAsync(ct);
+
+        return Ok(new SupportTicketDetailDto
+        {
+            Ticket = ToSummaryDto(ticket, ticket.Device?.Hostname ?? string.Empty, ticket.Company?.Name),
+            Messages = messages.Select(ToMessageDto).ToList()
+        });
+    }
+
+    [HttpGet("tickets/{ticketId:guid}/messages")]
+    [AgentAuth]
+    public async Task<ActionResult<SupportTicketDetailDto>> GetSupportTicketMessages(
+        Guid ticketId,
+        [FromQuery] DateTimeOffset? afterUtc,
+        CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var ticket = await db.SupportTickets
+            .Include(t => t.Device)
+            .Include(t => t.Company)
+            .FirstOrDefaultAsync(t => t.Id == ticketId && t.DeviceId == agent.DeviceId, ct)
+            ?? throw new DomainException("TICKET_NOT_FOUND", "Chamado de suporte não encontrado para este equipamento.", StatusCodes.Status404NotFound);
+
+        if (ticket.UnreadForUserCount > 0)
+        {
+            ticket.UnreadForUserCount = 0;
+            await db.SaveChangesAsync(ct);
+        }
+
+        var query = db.SupportTicketMessages
+            .AsNoTracking()
+            .Where(m => m.TicketId == ticket.Id);
+
+        if (afterUtc.HasValue)
+            query = query.Where(m => m.SentAtUtc > afterUtc.Value);
+
+        var messages = await query
+            .OrderBy(m => m.SentAtUtc)
+            .ToListAsync(ct);
+
+        return Ok(new SupportTicketDetailDto
+        {
+            Ticket = ToSummaryDto(ticket, ticket.Device?.Hostname ?? string.Empty, ticket.Company?.Name),
+            Messages = messages.Select(ToMessageDto).ToList()
+        });
+    }
+
+    [HttpPost("tickets/{ticketId:guid}/messages")]
+    [AgentAuth]
+    public async Task<ActionResult<SupportTicketMessageDto>> SendAgentSupportTicketMessage(
+        Guid ticketId,
+        [FromBody] SendTicketMessageRequest request,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.Body))
+            throw new DomainException("INVALID_MESSAGE", "A mensagem não pode estar vazia.", StatusCodes.Status400BadRequest);
+
+        var agent = CurrentAgent;
+        var ticket = await db.SupportTickets
+            .FirstOrDefaultAsync(t => t.Id == ticketId && t.DeviceId == agent.DeviceId, ct)
+            ?? throw new DomainException("TICKET_NOT_FOUND", "Chamado de suporte não encontrado para este equipamento.", StatusCodes.Status404NotFound);
+
+        if (ticket.Status == SupportTicketStatus.Closed)
+            throw new DomainException("TICKET_CLOSED", "Este chamado já foi encerrado. Abra um novo chamado para continuar.", StatusCodes.Status400BadRequest);
+
+        var now = DateTimeOffset.UtcNow;
+        var body = Truncate(request.Body, 4000)!;
+        var senderName = Truncate(request.SenderName, 160) ?? ticket.RequesterName;
+
+        var message = new SupportTicketMessage
+        {
+            TenantId = agent.TenantId,
+            TicketId = ticket.Id,
+            SenderType = TicketMessageSenderType.EndUser,
+            SenderName = senderName,
+            Body = body,
+            SentAtUtc = now
+        };
+
+        db.SupportTicketMessages.Add(message);
+
+        ticket.LastMessageAtUtc = now;
+        ticket.LastMessagePreview = Truncate(body, 280);
+        ticket.UnreadForTechCount++;
+        if (ticket.Status == SupportTicketStatus.WaitingUser || ticket.Status == SupportTicketStatus.Resolved)
+        {
+            ticket.Status = SupportTicketStatus.Open;
+            ticket.ClosedAtUtc = null;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var messageDto = ToMessageDto(message);
+        await hubContext.Clients.Group(TelemetryHub.GetTenantGroupName(agent.TenantId))
+            .SendAsync("SupportTicketMessage", messageDto, ct);
+
+        return Ok(messageDto);
+    }
+
+    private static SupportTicketSummaryDto ToSummaryDto(SupportTicket ticket, string deviceHostname, string? companyName) => new()
+    {
+        Id = ticket.Id,
+        TicketNumber = ticket.TicketNumber,
+        DeviceId = ticket.DeviceId,
+        DeviceHostname = deviceHostname,
+        CompanyId = ticket.CompanyId,
+        CompanyName = companyName,
+        RequesterName = ticket.RequesterName,
+        Subject = ticket.Subject,
+        Status = ticket.Status,
+        Priority = ticket.Priority,
+        AssignedToUserName = ticket.AssignedToUserName,
+        UnreadForTechCount = ticket.UnreadForTechCount,
+        UnreadForUserCount = ticket.UnreadForUserCount,
+        OpenedAtUtc = ticket.OpenedAtUtc,
+        LastMessageAtUtc = ticket.LastMessageAtUtc,
+        ClosedAtUtc = ticket.ClosedAtUtc,
+        LastMessagePreview = ticket.LastMessagePreview
+    };
+
+    private static SupportTicketMessageDto ToMessageDto(SupportTicketMessage message) => new()
+    {
+        Id = message.Id,
+        TicketId = message.TicketId,
+        SenderType = message.SenderType,
+        SenderName = message.SenderName,
+        Body = message.Body,
+        SentAtUtc = message.SentAtUtc
+    };
 }

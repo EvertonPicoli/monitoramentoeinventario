@@ -20,6 +20,8 @@ import {
   DEVICE_STATUS_LABEL,
   HARDWARE_CHANGE_STATUS_LABEL,
   SENSOR_AVAILABILITY_LABEL,
+  TICKET_PRIORITY_LABEL,
+  TICKET_STATUS_LABEL,
 } from '@/lib/format';
 import type {
   AlertSeverity,
@@ -28,6 +30,8 @@ import type {
   DiskHealthRiskLevel,
   HardwareChangeStatus,
   SensorAvailabilityState,
+  SupportTicketPriority,
+  SupportTicketStatus,
 } from '@/types/api';
 
 type SemanticTone = 'normal' | 'attention' | 'warning' | 'critical' | 'unavailable' | 'info';
@@ -276,4 +280,109 @@ export function BitLockerStatusBadge({
       className={className}
     />
   );
+}
+
+export function TicketStatusBadge({
+  status,
+  className,
+}: {
+  status: SupportTicketStatus;
+  className?: string;
+}) {
+  switch (status) {
+    case 'Open':
+      return (
+        <SemanticBadge
+          tone="critical"
+          label={TICKET_STATUS_LABEL[status]}
+          icon={<AlertCircle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'InProgress':
+      return (
+        <SemanticBadge
+          tone="info"
+          label={TICKET_STATUS_LABEL[status]}
+          icon={<RefreshCw className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'WaitingUser':
+      return (
+        <SemanticBadge
+          tone="attention"
+          label={TICKET_STATUS_LABEL[status]}
+          icon={<Clock className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Resolved':
+      return (
+        <SemanticBadge
+          tone="normal"
+          label={TICKET_STATUS_LABEL[status]}
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Closed':
+    default:
+      return (
+        <SemanticBadge
+          tone="unavailable"
+          label={TICKET_STATUS_LABEL[status] || status}
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+  }
+}
+
+export function TicketPriorityBadge({
+  priority,
+  className,
+}: {
+  priority: SupportTicketPriority;
+  className?: string;
+}) {
+  switch (priority) {
+    case 'Urgent':
+      return (
+        <SemanticBadge
+          tone="critical"
+          label={TICKET_PRIORITY_LABEL[priority]}
+          icon={<ShieldAlert className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'High':
+      return (
+        <SemanticBadge
+          tone="warning"
+          label={TICKET_PRIORITY_LABEL[priority]}
+          icon={<AlertTriangle className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Normal':
+      return (
+        <SemanticBadge
+          tone="info"
+          label={TICKET_PRIORITY_LABEL[priority]}
+          icon={<Info className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+    case 'Low':
+    default:
+      return (
+        <SemanticBadge
+          tone="unavailable"
+          label={TICKET_PRIORITY_LABEL[priority] || priority}
+          icon={<Clock className="h-3.5 w-3.5" />}
+          className={className}
+        />
+      );
+  }
 }

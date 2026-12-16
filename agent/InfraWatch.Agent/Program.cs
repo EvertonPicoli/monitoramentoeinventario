@@ -135,6 +135,7 @@ public static class Program
         {
             builder.Services.AddHostedService<InfraWatchWorker>();
             builder.Services.AddHostedService<RemoteAccessClientService>();
+            builder.Services.AddHostedService<SupportTicketPipeServer>();
         }
 
         using var host = builder.Build();

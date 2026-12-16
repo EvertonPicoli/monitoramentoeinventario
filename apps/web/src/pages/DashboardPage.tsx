@@ -5,12 +5,14 @@ import type * as echarts from 'echarts';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Bell,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
   GitCompareArrows,
   HardDrive,
+  Headset,
   Lock,
   Monitor,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   Server,
   ShieldAlert,
   Stethoscope,
+  User,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -76,6 +79,13 @@ export function DashboardPage() {
   const osDistribution = data?.osDistribution ?? [];
   const healthTrend = data?.healthTrend ?? [];
   const recentIncidents = data?.recentIncidents ?? [];
+
+  const supportTickets = data?.supportTickets;
+  const openTicketsCount = supportTickets?.openCount ?? 0;
+  const inProgressTicketsCount = supportTickets?.inProgressCount ?? 0;
+  const unreadTicketMessagesCount = supportTickets?.unreadMessagesCount ?? 0;
+  const recentOpenTickets = supportTickets?.recentOpenTickets ?? [];
+  const hasActiveTicketAlert = openTicketsCount > 0 || unreadTicketMessagesCount > 0;
 
   const storageHealth = data?.storageHealth;
   const worstDisks = storageHealth?.worstDisks ?? [];
@@ -218,6 +228,98 @@ export function DashboardPage() {
           Atualizar
         </button>
       </div>
+
+      {/* Banner de Alerta de Chamados Abertos */}
+      {hasActiveTicketAlert && (
+        <div
+          role="region"
+          aria-label="Alerta de chamados de suporte abertos"
+          className="overflow-hidden rounded-xl border-2 border-red-300 bg-gradient-to-r from-red-50 via-amber-50/70 to-white shadow-sm dark:border-red-800/80 dark:from-red-950/50 dark:via-amber-950/30 dark:to-slate-900"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <div className="flex items-start gap-3.5">
+              <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white shadow-sm">
+                <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-80" />
+                  <span className="relative inline-flex h-3.5 w-3.5 rounded-full border-2 border-white bg-red-500 dark:border-slate-900" />
+                </span>
+                <Headset className="h-5 w-5" />
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-red-950 dark:text-red-100">
+                    {openTicketsCount > 0
+                      ? `${openTicketsCount} ${
+                          openTicketsCount === 1
+                            ? 'chamado aguardando atendimento'
+                            : 'chamados aguardando atendimento'
+                        }`
+                      : 'Novas mensagens de usuários em chamados'}
+                  </h2>
+                  {unreadTicketMessagesCount > 0 && (
+                    <span className="inline-flex items-center rounded-full bg-red-600 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                      {unreadTicketMessagesCount}{' '}
+                      {unreadTicketMessagesCount === 1 ? 'mensagem não lida' : 'mensagens não lidas'}
+                    </span>
+                  )}
+                  {inProgressTicketsCount > 0 && (
+                    <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100/80 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                      {inProgressTicketsCount} em atendimento
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-red-900/80 dark:text-red-200/80">
+                  Usuários solicitaram suporte diretamente pela estação de trabalho. Clique em um chamado abaixo para iniciar o chat ao vivo ou o acesso remoto.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/tickets')}
+              className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500/30"
+            >
+              <span>Abrir Chamados</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          {recentOpenTickets.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 border-t border-red-200/80 bg-white/75 px-5 py-3 dark:border-red-900/50 dark:bg-slate-900/60 md:grid-cols-2 xl:grid-cols-4">
+              {recentOpenTickets.slice(0, 4).map((ticket) => (
+                <button
+                  key={ticket.id}
+                  type="button"
+                  onClick={() => navigate(`/tickets?ticketId=${encodeURIComponent(ticket.id)}`)}
+                  className="group flex flex-col items-start rounded-lg border border-red-200/70 bg-white px-3 py-2 text-left transition hover:border-red-400 hover:bg-red-50/40 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-red-700/70 dark:hover:bg-red-950/20"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-bold text-red-700 dark:text-red-400">
+                      {ticket.ticketNumber}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {formatRelativeTime(ticket.lastMessageAtUtc || ticket.openedAtUtc)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 w-full truncate text-xs font-semibold text-slate-900 group-hover:text-brand-700 dark:text-slate-100 dark:group-hover:text-brand-400">
+                    {ticket.subject}
+                  </p>
+                  <div className="mt-1 flex w-full items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                      <User className="h-3 w-3 shrink-0 text-slate-400" />
+                      <span className="truncate">{ticket.requesterName}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] font-semibold text-brand-700 dark:text-brand-400">
+                      {ticket.deviceHostname}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">

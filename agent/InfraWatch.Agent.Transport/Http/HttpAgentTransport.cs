@@ -9,6 +9,7 @@ using InfraWatch.Agent.Core.Configuration;
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Storage;
+using InfraWatch.Contracts.Tickets;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -119,6 +120,63 @@ public sealed class HttpAgentTransport : IAgentTransport
         SendJsonNoContentAsync(
             HttpMethod.Post,
             "update-status",
+            request,
+            identity,
+            idempotencyKey: null,
+            useGzip: false,
+            cancellationToken);
+
+    public Task<SupportTicketDetailDto> OpenSupportTicketAsync(
+        AgentIdentity identity,
+        OpenSupportTicketRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync<OpenSupportTicketRequest, SupportTicketDetailDto>(
+            HttpMethod.Post,
+            "tickets/open",
+            request,
+            identity,
+            idempotencyKey: null,
+            useGzip: false,
+            cancellationToken);
+
+    public async Task<SupportTicketDetailDto?> GetActiveSupportTicketAsync(
+        AgentIdentity identity,
+        CancellationToken cancellationToken = default)
+    {
+        var uri = BuildEndpointUri("tickets/active", identity);
+
+        return await ExecuteWithRetryAsync(async ct =>
+        {
+            using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
+            AttachAgentHeaders(msg, identity, idempotencyKey: null);
+
+            using var response = await _httpClient.SendAsync(msg, ct);
+            if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            await EnsureSuccessOrThrowAsync(response, ct);
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            return await JsonSerializer.DeserializeAsync<SupportTicketDetailDto>(stream, JsonOptions, ct);
+        }, cancellationToken);
+    }
+
+    public Task<SupportTicketDetailDto> GetSupportTicketDetailAsync(
+        AgentIdentity identity,
+        Guid ticketId,
+        CancellationToken cancellationToken = default) =>
+        SendGetJsonAsync<SupportTicketDetailDto>($"tickets/{ticketId:D}/messages", identity, cancellationToken);
+
+    public Task<SupportTicketMessageDto> SendSupportTicketMessageAsync(
+        AgentIdentity identity,
+        Guid ticketId,
+        SendTicketMessageRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync<SendTicketMessageRequest, SupportTicketMessageDto>(
+            HttpMethod.Post,
+            $"tickets/{ticketId:D}/messages",
             request,
             identity,
             idempotencyKey: null,

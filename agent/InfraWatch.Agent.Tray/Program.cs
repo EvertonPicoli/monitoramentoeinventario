@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
@@ -8,12 +10,29 @@ namespace InfraWatch.Agent.Tray;
 internal static class Program
 {
     private const string SingleInstanceMutexName = @"Local\InfraWatchAgentTray_SingleInstance";
+    private const string SupportChatMutexName = @"Local\InfraWatchSupportChat_SingleInstance";
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string? lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [STAThread]
     private static int Main(string[] args)
     {
         if (args.Length > 0)
         {
+            if (args.Any(a => string.Equals(a, "--open-chat", StringComparison.OrdinalIgnoreCase)))
+            {
+                return RunSupportChatWindow();
+            }
+
             var helperExitCode = TryHandleElevatedHelperArgs(args);
             if (helperExitCode.HasValue)
             {
@@ -30,6 +49,49 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         Application.Run(new TrayApplicationContext());
+        return 0;
+    }
+
+    internal static void LaunchSupportChatWindow()
+    {
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = "--open-chat",
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // Ignora falha ao iniciar janela de suporte
+        }
+    }
+
+    private static int RunSupportChatWindow()
+    {
+        using var chatMutex = new Mutex(initiallyOwned: true, SupportChatMutexName, out var createdNew);
+        if (!createdNew)
+        {
+            var existingHwnd = FindWindow(null, SupportChatForm.WindowTitle);
+            if (existingHwnd != IntPtr.Zero)
+            {
+                const int SW_RESTORE = 9;
+                ShowWindow(existingHwnd, SW_RESTORE);
+                SetForegroundWindow(existingHwnd);
+            }
+            return 0;
+        }
+
+        ApplicationConfiguration.Initialize();
+        Application.Run(new SupportChatForm());
         return 0;
     }
 

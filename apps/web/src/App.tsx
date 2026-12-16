@@ -9,6 +9,7 @@ import { RemoteAccessPage } from '@/pages/RemoteAccessPage';
 import { MonitoringPage } from '@/pages/MonitoringPage';
 import { SensorsPage } from '@/pages/SensorsPage';
 import { AlertsPage } from '@/pages/AlertsPage';
+import { TicketsPage } from '@/pages/TicketsPage';
 import { EventsPage } from '@/pages/EventsPage';
 import { DiagnosticsPage } from '@/pages/DiagnosticsPage';
 import { CompaniesPage } from '@/pages/CompaniesPage';
@@ -68,6 +69,7 @@ export function App() {
         <Route path="monitoring" element={<MonitoringPage />} />
         <Route path="sensors" element={<SensorsPage />} />
         <Route path="alerts" element={<AlertsPage />} />
+        <Route path="tickets" element={<TicketsPage />} />
         <Route path="events" element={<EventsPage />} />
         <Route path="diagnostics" element={<DiagnosticsPage />} />
 

@@ -3,6 +3,7 @@ using InfraWatch.Api.Domain.Entities;
 using InfraWatch.Api.Security;
 using InfraWatch.Contracts.Enums;
 using InfraWatch.Contracts.Storage;
+using InfraWatch.Contracts.Tickets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -160,6 +161,36 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
             })
             .ToList();
 
+        var activeTickets = deviceIds.Count == 0
+            ? new List<SupportTicket>()
+            : await db.SupportTickets
+                .AsNoTracking()
+                .Where(t => deviceIds.Contains(t.DeviceId) &&
+                            (t.Status == SupportTicketStatus.Open ||
+                             t.Status == SupportTicketStatus.InProgress ||
+                             t.Status == SupportTicketStatus.WaitingUser))
+                .ToListAsync(ct);
+
+        var recentOpenTickets = activeTickets
+            .OrderByDescending(t => t.LastMessageAtUtc)
+            .Take(5)
+            .Select(t => new
+            {
+                t.Id,
+                t.TicketNumber,
+                t.DeviceId,
+                DeviceHostname = deviceHostMap.TryGetValue(t.DeviceId, out var h) ? h : string.Empty,
+                t.RequesterName,
+                t.Subject,
+                t.Status,
+                t.Priority,
+                t.UnreadForTechCount,
+                t.OpenedAtUtc,
+                t.LastMessageAtUtc,
+                t.LastMessagePreview
+            })
+            .ToList();
+
         return Ok(new
         {
             GeneratedAtUtc = now,
@@ -226,6 +257,14 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 ProtectedBitLockerDisks = protectedBitLockerDisks,
                 UnprotectedBitLockerDisks = diskRecords.Count - protectedBitLockerDisks,
                 WorstDisks = worstDisks
+            },
+            SupportTickets = new
+            {
+                OpenCount = activeTickets.Count(t => t.Status == SupportTicketStatus.Open),
+                InProgressCount = activeTickets.Count(t => t.Status == SupportTicketStatus.InProgress),
+                WaitingUserCount = activeTickets.Count(t => t.Status == SupportTicketStatus.WaitingUser),
+                UnreadMessagesCount = activeTickets.Sum(t => t.UnreadForTechCount),
+                RecentOpenTickets = recentOpenTickets
             }
         });
     }
