@@ -454,30 +454,50 @@ export function RemoteAccessPage() {
       renderFrame(frame);
     });
 
-    connection.on('ReceiveMonitors', (monitorList: RemoteMonitorInfo[]) => {
-      if (cancelled || !Array.isArray(monitorList)) return;
-      setMonitors(monitorList);
-    });
+    connection.on(
+      'ReceiveMonitors',
+      (arg1: string | RemoteMonitorInfo[], arg2?: RemoteMonitorInfo[]) => {
+        if (cancelled) return;
+        const monitorList = Array.isArray(arg2) ? arg2 : Array.isArray(arg1) ? arg1 : [];
+        if (monitorList.length > 0) {
+          setMonitors(monitorList);
+        }
+      }
+    );
 
-    connection.on('SessionEnded', (payload?: string | { sessionId?: string; reason?: string }) => {
-      if (cancelled) return;
-      const reason =
-        typeof payload === 'string'
-          ? payload
-          : payload?.reason || 'A sessão remota foi encerrada.';
-      sessionIdRef.current = null;
-      setConnectionState('ended');
-      setStatusMessage(reason);
-    });
+    connection.on(
+      'SessionEnded',
+      (arg1?: string | { sessionId?: string; reason?: string }, arg2?: string) => {
+        if (cancelled) return;
+        const reason =
+          typeof arg2 === 'string' && arg2.trim().length > 0
+            ? arg2
+            : typeof arg1 === 'object' && arg1?.reason
+              ? arg1.reason
+              : typeof arg1 === 'string' && !/^[0-9a-f-]{36}$/i.test(arg1)
+                ? arg1
+                : 'A sessão remota foi encerrada.';
+        sessionIdRef.current = null;
+        setConnectionState('ended');
+        setStatusMessage(reason);
+      }
+    );
 
-    connection.on('SessionError', (payload?: string | { message?: string }) => {
-      if (cancelled) return;
-      const message =
-        typeof payload === 'string'
-          ? payload
-          : payload?.message || 'Erro durante a sessão de acesso remoto.';
-      setInlineError(message);
-    });
+    connection.on(
+      'SessionError',
+      (arg1?: string | { message?: string }, arg2?: string) => {
+        if (cancelled) return;
+        const message =
+          typeof arg2 === 'string' && arg2.trim().length > 0
+            ? arg2
+            : typeof arg1 === 'object' && arg1?.message
+              ? arg1.message
+              : typeof arg1 === 'string' && !/^[0-9a-f-]{36}$/i.test(arg1)
+                ? arg1
+                : 'Erro durante a sessão de acesso remoto.';
+        setInlineError(message);
+      }
+    );
 
     connection.onreconnecting(() => {
       if (cancelled) return;
@@ -927,8 +947,40 @@ export function RemoteAccessPage() {
             </select>
           </label>
 
-          {/* Seletor dinâmico de Monitor */}
-          {monitors.length > 0 && (
+          {/* Seletor dinâmico de Telas / Monitores (1 clique para até 6 telas) */}
+          {monitors.length > 1 && monitors.length <= 6 ? (
+            <div
+              className="inline-flex items-center gap-1 rounded-lg border border-brand-500/40 bg-slate-800/90 p-0.5 text-[11px]"
+              role="group"
+              aria-label="Selecionar tela do computador remoto"
+            >
+              <span className="inline-flex items-center gap-1 px-1.5 text-slate-400">
+                <Monitor className="h-3 w-3 text-brand-400" />
+                <span className="hidden xl:inline">Telas</span>
+              </span>
+              {monitors.map((m) => {
+                const isActive = settings.monitorIndex === m.index;
+                return (
+                  <button
+                    key={m.index}
+                    type="button"
+                    disabled={connectionState !== 'connected'}
+                    onClick={() => applyStreamSettings({ monitorIndex: m.index })}
+                    title={`Monitor ${m.index + 1}${m.isPrimary ? ' (Principal)' : ''} · ${m.width}×${m.height}`}
+                    className={cn(
+                      'rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold transition disabled:opacity-40',
+                      isActive
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-700 hover:text-white'
+                    )}
+                  >
+                    Tela {m.index + 1}
+                    {m.isPrimary ? ' ★' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          ) : monitors.length > 0 ? (
             <label className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-400">
               <Monitor className="h-3 w-3 text-slate-400" />
               <select
@@ -940,13 +992,13 @@ export function RemoteAccessPage() {
               >
                 {monitors.map((m) => (
                   <option key={m.index} value={m.index} className="bg-slate-900 text-slate-100">
-                    Monitor {m.index + 1}
+                    Tela {m.index + 1}
                     {m.isPrimary ? ' (Principal)' : ''} · {m.width}×{m.height}
                   </option>
                 ))}
               </select>
             </label>
-          )}
+          ) : null}
 
           {/* Atalhos Rápidos */}
           <div className="hidden items-center gap-1 border-l border-slate-800 pl-2 sm:flex">
