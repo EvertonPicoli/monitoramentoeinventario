@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Activity, CheckCircle2, RefreshCw, Save, XCircle } from 'lucide-react';
+import { Activity, Building2, CheckCircle2, Globe, RefreshCw, Save, XCircle } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { SemanticBadge } from '@/components/ui/StatusBadge';
+import { AgentIntervalsPanel } from '@/components/settings/AgentIntervalsPanel';
 import type {
+  Company,
   MonitoringProfile,
   PlatformObservability,
   PlatformSettings,
@@ -24,6 +26,19 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 export function SettingsPage() {
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [message, setMessage] = useState<string | null>(null);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('');
+
+  const companiesQuery = useQuery({
+    queryKey: ['companies'],
+    queryFn: async () => {
+      const res = await api.get<Company[] | { items: Company[] }>('/api/v1/companies');
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    retry: 1,
+  });
+
+  const companies = companiesQuery.data ?? [];
+  const selectedCompany = companies.find((c) => c.id === selectedCompanyId) ?? null;
 
   const observabilityQuery = useQuery({
     queryKey: ['platform-observability'],
@@ -106,9 +121,43 @@ export function SettingsPage() {
           Configurações &amp; Observabilidade da Plataforma
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Políticas de retenção de séries temporais, limiares de detecção e saúde operacional do servidor InfraWatch.
+          Intervalos de coleta dos agentes, políticas de retenção de séries temporais e saúde operacional do servidor InfraWatch.
         </p>
       </div>
+
+      {/* Agent Collection & Send Intervals Panel (Featured at top) */}
+      <AgentIntervalsPanel
+        companyId={selectedCompanyId || undefined}
+        companyName={selectedCompany?.name}
+        headerAction={
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="agent-intervals-scope"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300"
+            >
+              {selectedCompanyId ? (
+                <Building2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              ) : (
+                <Globe className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+              )}
+              <span>Escopo:</span>
+            </label>
+            <select
+              id="agent-intervals-scope"
+              value={selectedCompanyId}
+              onChange={(e) => setSelectedCompanyId(e.target.value)}
+              className="iw-input min-w-[220px] py-1.5 text-xs"
+            >
+              <option value="">Padrão Global (Toda a Frota)</option>
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  Empresa: {company.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        }
+      />
 
       {/* Platform Observability Panel */}
       <div className="iw-card p-5">

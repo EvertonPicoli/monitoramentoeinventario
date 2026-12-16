@@ -36,6 +36,7 @@ import {
 import { EChart } from '@/components/ui/EChart';
 import { QrCodeSvg } from '@/components/ui/QrCodeSvg';
 import { DiskHealthPanel } from '@/components/storage/DiskHealthPanel';
+import { AgentIntervalsPanel } from '@/components/settings/AgentIntervalsPanel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
   DeviceDetail,
@@ -1269,77 +1270,86 @@ export function DeviceDetailPage() {
       )}
 
       {activeTab === 'settings' && (
-        <div className="iw-card max-w-xl p-6">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Configurações do Equipamento &amp; Agente
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Ajuste o perfil de monitoramento, número de patrimônio, responsável e observações.
-          </p>
+        <div className="space-y-6">
+          <div className="iw-card max-w-2xl p-6">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Configurações do Equipamento &amp; Dados Patrimoniais
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Ajuste o perfil de monitoramento, número de patrimônio, responsável e observações.
+            </p>
 
-          {saveMessage && (
-            <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>{saveMessage}</span>
-            </div>
-          )}
-
-          <div className="mt-4 space-y-4">
-            <div>
-              <label className="iw-label">Perfil de Monitoramento</label>
-              <select
-                value={profile}
-                onChange={(e) => setProfile(e.target.value as MonitoringProfile)}
-                className="iw-input"
-              >
-                <option value="Eco">Eco (Baixo consumo)</option>
-                <option value="Standard">Padrão (Corporativo)</option>
-                <option value="Intensive">Intensivo (Diagnóstico)</option>
-                <option value="Server">Servidor Crítico</option>
-                <option value="Custom">Personalizado</option>
-              </select>
-            </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="iw-label">Nº Patrimônio</label>
-                <input
-                  type="text"
-                  value={assetTagInput}
-                  onChange={(e) => setAssetTagInput(e.target.value)}
-                  className="iw-input font-mono"
-                  placeholder="PAT-00123"
-                />
+            {saveMessage && (
+              <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{saveMessage}</span>
               </div>
+            )}
+
+            <div className="mt-4 space-y-4">
               <div>
-                <label className="iw-label">Usuário Responsável</label>
-                <input
-                  type="text"
-                  value={assignedUserInput}
-                  onChange={(e) => setAssignedUserInput(e.target.value)}
+                <label className="iw-label">Perfil de Monitoramento</label>
+                <select
+                  value={profile}
+                  onChange={(e) => setProfile(e.target.value as MonitoringProfile)}
                   className="iw-input"
-                  placeholder="Nome do colaborador"
+                >
+                  <option value="Eco">Eco (Baixo consumo)</option>
+                  <option value="Standard">Padrão (Corporativo)</option>
+                  <option value="Intensive">Intensivo (Diagnóstico)</option>
+                  <option value="Server">Servidor Crítico</option>
+                  <option value="Custom">Personalizado</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="iw-label">Nº Patrimônio</label>
+                  <input
+                    type="text"
+                    value={assetTagInput}
+                    onChange={(e) => setAssetTagInput(e.target.value)}
+                    className="iw-input font-mono"
+                    placeholder="PAT-00123"
+                  />
+                </div>
+                <div>
+                  <label className="iw-label">Usuário Responsável</label>
+                  <input
+                    type="text"
+                    value={assignedUserInput}
+                    onChange={(e) => setAssignedUserInput(e.target.value)}
+                    className="iw-input"
+                    placeholder="Nome do colaborador"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="iw-label">Observações</label>
+                <textarea
+                  rows={3}
+                  value={notesInput}
+                  onChange={(e) => setNotesInput(e.target.value)}
+                  className="iw-input"
                 />
               </div>
+              <button
+                type="button"
+                disabled={updateConfigMutation.isPending}
+                onClick={() => updateConfigMutation.mutate()}
+                className="iw-btn-primary"
+              >
+                <Save className="h-4 w-4" />
+                {updateConfigMutation.isPending ? 'Salvando...' : 'Salvar Configuração'}
+              </button>
             </div>
-            <div>
-              <label className="iw-label">Observações</label>
-              <textarea
-                rows={3}
-                value={notesInput}
-                onChange={(e) => setNotesInput(e.target.value)}
-                className="iw-input"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={updateConfigMutation.isPending}
-              onClick={() => updateConfigMutation.mutate()}
-              className="iw-btn-primary"
-            >
-              <Save className="h-4 w-4" />
-              {updateConfigMutation.isPending ? 'Salvando...' : 'Salvar Configuração'}
-            </button>
           </div>
+
+          <AgentIntervalsPanel
+            companyId={device.companyId}
+            deviceId={device.id}
+            companyName={companyLabel}
+            deviceName={device.displayName || device.hostname}
+          />
         </div>
       )}
     </div>

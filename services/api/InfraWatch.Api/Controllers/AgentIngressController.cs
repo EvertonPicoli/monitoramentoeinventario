@@ -59,9 +59,12 @@ public sealed class AgentIngressController(
             device.Status = DeviceStatus.Online;
 
         var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == device.Id, ct);
+        var previousSyncUtc = installation?.LastSuccessfulSyncUtc;
         if (installation is not null)
         {
             installation.AgentVersion = string.IsNullOrWhiteSpace(request.AgentVersion) ? installation.AgentVersion : request.AgentVersion;
+            if (!string.IsNullOrWhiteSpace(request.ConfigVersion))
+                installation.ConfigVersion = request.ConfigVersion.Trim();
             installation.OfflineQueueDepth = request.OfflineQueueDepth;
             installation.LastSuccessfulSyncUtc = now;
         }
@@ -90,8 +93,12 @@ public sealed class AgentIngressController(
         if (wasOffline)
             await alertEngine.ResolveDeviceOfflineAlertAsync(device, ct);
 
+        var cfgEntity = await agentAuthService.GetEffectiveConfigurationEntityAsync(device.TenantId, device.CompanyId, device.Id, ct);
         var config = await agentAuthService.BuildConfigurationAsync(device, ct);
-        var configChanged = !string.Equals(request.ConfigVersion, config.ConfigVersion, StringComparison.Ordinal);
+        var versionMismatch = !string.Equals(request.ConfigVersion, config.ConfigVersion, StringComparison.Ordinal);
+        var updatedAfterLastSync = cfgEntity is not null &&
+            (!previousSyncUtc.HasValue || cfgEntity.UpdatedAtUtc > previousSyncUtc.Value);
+        var configChanged = versionMismatch || updatedAfterLastSync;
 
         var heartbeatPayload = new
         {
@@ -665,7 +672,17 @@ public sealed class AgentIngressController(
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
 
-        return Ok(await agentAuthService.BuildConfigurationAsync(device, ct));
+        var config = await agentAuthService.BuildConfigurationAsync(device, ct);
+
+        var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == device.Id, ct);
+        if (installation is not null)
+        {
+            installation.ConfigVersion = config.ConfigVersion;
+            installation.LastSuccessfulSyncUtc = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return Ok(config);
     }
 
     [HttpPost("diagnostics")]

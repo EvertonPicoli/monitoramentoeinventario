@@ -255,3 +255,60 @@ public sealed record CreateNotificationChannelRequest
     [MaxLength(500)] public string? Target { get; init; }
     public AlertSeverity MinimumSeverity { get; init; } = AlertSeverity.Warning;
 }
+
+// --- Agent Interval Configuration ---
+public sealed record AgentIntervalConfigDto
+{
+    public Guid? CompanyId { get; init; }
+    public Guid? DeviceId { get; init; }
+    public MonitoringProfile Profile { get; init; } = MonitoringProfile.Standard;
+    public int CriticalSensorsSeconds { get; init; } = 5;
+    public int PerformanceSeconds { get; init; } = 10;
+    public int NetworkSeconds { get; init; } = 10;
+    public int HeartbeatSeconds { get; init; } = 30;
+    public int BatchSendSeconds { get; init; } = 30;
+    public int SmartSeconds { get; init; } = 300;
+    public int ServicesSeconds { get; init; } = 60;
+    public int SecuritySeconds { get; init; } = 300;
+    public int HardwareInventoryHours { get; init; } = 6;
+    public int SoftwareInventoryHours { get; init; } = 24;
+    public int ConfigurationVersion { get; init; } = 1;
+    public string Scope { get; init; } = "Global";
+    public bool IsInherited { get; init; }
+    public DateTimeOffset? UpdatedAtUtc { get; init; }
+}
+
+public sealed record UpsertAgentIntervalConfigRequest
+{
+    public Guid? CompanyId { get; init; }
+    public Guid? DeviceId { get; init; }
+    public MonitoringProfile Profile { get; init; } = MonitoringProfile.Standard;
+    [Range(5, 3600)] public int CriticalSensorsSeconds { get; init; } = 5;
+    [Range(5, 3600)] public int PerformanceSeconds { get; init; } = 10;
+    [Range(5, 3600)] public int NetworkSeconds { get; init; } = 10;
+    [Range(10, 600)] public int HeartbeatSeconds { get; init; } = 30;
+    [Range(5, 600)] public int BatchSendSeconds { get; init; } = 30;
+    [Range(60, 86400)] public int SmartSeconds { get; init; } = 300;
+    [Range(15, 3600)] public int ServicesSeconds { get; init; } = 60;
+    [Range(60, 86400)] public int SecuritySeconds { get; init; } = 300;
+    [Range(1, 168)] public int HardwareInventoryHours { get; init; } = 6;
+    [Range(1, 168)] public int SoftwareInventoryHours { get; init; } = 24;
+}
+
+public sealed record AgentIntervalPresetDto
+{
+    public MonitoringProfile Profile { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public AgentIntervalConfigDto Intervals { get; init; } = new();
+}
+
+public sealed record AgentIntervalConfigResponse
+{
+    public AgentIntervalConfigDto Effective { get; init; } = new();
+    public bool IsInherited { get; init; }
+    public string Scope { get; init; } = "Global";
+    public string RequestedScope { get; init; } = "Global";
+    public bool HasExplicitOverride { get; init; }
+    public IReadOnlyList<AgentIntervalPresetDto> Presets { get; init; } = Array.Empty<AgentIntervalPresetDto>();
+}

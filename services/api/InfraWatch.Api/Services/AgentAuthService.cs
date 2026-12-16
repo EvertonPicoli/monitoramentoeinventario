@@ -273,13 +273,25 @@ public sealed class AgentAuthService(InfraWatchDbContext db, ITenantContext tena
         await auditService.RecordAsync("AGENT_CREDENTIAL_REVOKED", nameof(Device), deviceId.ToString(), new { reason }, ct: ct);
     }
 
-    public async Task<AgentConfigurationResponse> BuildConfigurationAsync(Device device, CancellationToken ct = default)
+    public Task<AgentConfiguration?> GetEffectiveConfigurationEntityAsync(
+        Guid tenantId,
+        Guid companyId,
+        Guid deviceId,
+        CancellationToken ct = default)
     {
-        var cfg = await db.AgentConfigurations
-            .Where(c => c.DeviceId == device.Id || (c.DeviceId == null && c.CompanyId == device.CompanyId) || (c.DeviceId == null && c.CompanyId == null))
+        return db.AgentConfigurations
+            .Where(c => c.TenantId == tenantId &&
+                        (c.DeviceId == deviceId ||
+                         (c.DeviceId == null && c.CompanyId == companyId) ||
+                         (c.DeviceId == null && c.CompanyId == null)))
             .OrderByDescending(c => c.DeviceId != null)
             .ThenByDescending(c => c.CompanyId != null)
             .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<AgentConfigurationResponse> BuildConfigurationAsync(Device device, CancellationToken ct = default)
+    {
+        var cfg = await GetEffectiveConfigurationEntityAsync(device.TenantId, device.CompanyId, device.Id, ct);
 
         var latestVersion = await db.AgentVersions
             .Where(v => v.IsActive)
@@ -305,16 +317,7 @@ public sealed class AgentAuthService(InfraWatchDbContext db, ITenantContext tena
             {
                 ConfigVersion = cfg.ConfigVersion,
                 Profile = cfg.Profile,
-                Intervals = new MonitoringIntervalsDto
-                {
-                    HeartbeatSeconds = cfg.HeartbeatSeconds,
-                    TelemetryCollectSeconds = cfg.TelemetryCollectSeconds,
-                    TelemetryFlushSeconds = cfg.TelemetryFlushSeconds,
-                    InventoryMinutes = cfg.InventoryMinutes,
-                    EventsFlushSeconds = cfg.EventsFlushSeconds,
-                    ConfigSyncMinutes = cfg.ConfigSyncMinutes,
-                    DiagnosticsMinutes = cfg.DiagnosticsMinutes
-                },
+                Intervals = AgentIntervalPresets.DeserializeToMonitoringIntervals(cfg),
                 CollectHardwareInventory = cfg.CollectHardwareInventory,
                 CollectSoftwareInventory = cfg.CollectSoftwareInventory,
                 CollectWindowsEvents = cfg.CollectWindowsEvents,
@@ -331,13 +334,7 @@ public sealed class AgentAuthService(InfraWatchDbContext db, ITenantContext tena
         {
             ConfigVersion = "1",
             Profile = device.MonitoringProfile,
-            Intervals = device.MonitoringProfile switch
-            {
-                MonitoringProfile.Eco => new MonitoringIntervalsDto { HeartbeatSeconds = 60, TelemetryCollectSeconds = 60, TelemetryFlushSeconds = 120, InventoryMinutes = 720 },
-                MonitoringProfile.Intensive => new MonitoringIntervalsDto { HeartbeatSeconds = 15, TelemetryCollectSeconds = 10, TelemetryFlushSeconds = 30, InventoryMinutes = 180 },
-                MonitoringProfile.Server => new MonitoringIntervalsDto { HeartbeatSeconds = 20, TelemetryCollectSeconds = 15, TelemetryFlushSeconds = 30, InventoryMinutes = 240 },
-                _ => new MonitoringIntervalsDto()
-            },
+            Intervals = AgentIntervalPresets.GetMonitoringIntervalsForProfile(device.MonitoringProfile),
             UpdateManifest = manifest
         };
     }

@@ -148,6 +148,7 @@ public sealed class InfraWatchDbContext : DbContext
         modelBuilder.Entity<HealthScoreRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.CalculatedAtUtc });
         modelBuilder.Entity<AuditLog>().HasIndex(x => new { x.TenantId, x.OccurredAtUtc });
         modelBuilder.Entity<SystemSetting>().HasIndex(x => new { x.TenantId, x.Key }).IsUnique();
+        modelBuilder.Entity<AgentConfiguration>().HasIndex(x => new { x.TenantId, x.CompanyId, x.DeviceId });
         modelBuilder.Entity<AgentVersion>().HasIndex(x => x.Version).IsUnique();
         modelBuilder.Entity<RemoteSession>().HasIndex(x => new { x.TenantId, x.DeviceId, x.StartedAtUtc });
         modelBuilder.Entity<DiskHealthRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.DiskIndex });

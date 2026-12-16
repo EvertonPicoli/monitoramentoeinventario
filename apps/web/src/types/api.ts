@@ -985,3 +985,46 @@ export interface StorageHealthSummary {
   averageHealthScore?: number | null;
   worstDisks?: DiskHealthItem[];
 }
+
+// ============================================================================
+// Configuração de Intervalos de Coleta e Envio dos Agentes
+// ============================================================================
+
+export type AgentConfigScope = 'Global' | 'Company' | 'Device';
+
+export interface AgentIntervalConfig {
+  id?: string | null;
+  companyId?: string | null;
+  deviceId?: string | null;
+  scope: AgentConfigScope;
+  isInherited: boolean;
+  profile: MonitoringProfile;
+  criticalSensorsSeconds: number;
+  performanceSeconds: number;
+  networkSeconds: number;
+  heartbeatSeconds: number;
+  batchSendSeconds: number;
+  smartSeconds: number;
+  servicesSeconds: number;
+  securitySeconds: number;
+  hardwareInventoryHours: number;
+  softwareInventoryHours: number;
+  configurationVersion: number;
+  updatedAtUtc?: string | null;
+}
+
+export interface UpsertAgentIntervalConfigRequest {
+  companyId?: string | null;
+  deviceId?: string | null;
+  profile: MonitoringProfile;
+  criticalSensorsSeconds: number;
+  performanceSeconds: number;
+  networkSeconds: number;
+  heartbeatSeconds: number;
+  batchSendSeconds: number;
+  smartSeconds: number;
+  servicesSeconds: number;
+  securitySeconds: number;
+  hardwareInventoryHours: number;
+  softwareInventoryHours: number;
+}

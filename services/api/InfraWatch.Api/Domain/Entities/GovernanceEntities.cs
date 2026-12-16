@@ -171,6 +171,7 @@ public sealed class AgentConfiguration : TenantEntityBase
     public bool CollectBackupStatus { get; set; } = true;
     public int MaxOfflineQueueSize { get; set; } = 10_000;
     public int MaxBatchSize { get; set; } = 250;
+    public string? IntervalsJson { get; set; }
 }
 
 public sealed class AgentVersion : EntityBase

@@ -18,6 +18,7 @@ public static class DbInitializer
             await db.Database.EnsureCreatedAsync(ct);
             await EnsureRemoteSessionsTableIfMissingAsync(db, ct);
             await EnsureDiskHealthRecordsTableIfMissingAsync(db, ct);
+            await EnsureAgentConfigurationsColumnsIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
@@ -209,5 +210,49 @@ public static class DbInitializer
             CREATE INDEX IF NOT EXISTS "IX_DiskHealthRecords_DeviceId" ON "DiskHealthRecords" ("DeviceId");
             CREATE INDEX IF NOT EXISTS "IX_DiskHealthRecords_TenantId_DeviceId_DiskIndex" ON "DiskHealthRecords" ("TenantId", "DeviceId", "DiskIndex");
             """, ct);
+    }
+
+    private static async Task EnsureAgentConfigurationsColumnsIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+            await conn.OpenAsync(ct);
+
+        try
+        {
+            var hasIntervalsJson = false;
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """PRAGMA table_info("AgentConfigurations");""";
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var colName = reader.GetString(1);
+                    if (string.Equals(colName, "IntervalsJson", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasIntervalsJson = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasIntervalsJson)
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "AgentConfigurations" ADD COLUMN "IntervalsJson" TEXT NULL;""", ct);
+            }
+
+            await db.Database.ExecuteSqlRawAsync(
+                """CREATE INDEX IF NOT EXISTS "IX_AgentConfigurations_TenantId_CompanyId_DeviceId" ON "AgentConfigurations" ("TenantId", "CompanyId", "DeviceId");""", ct);
+        }
+        finally
+        {
+            if (shouldClose)
+                await conn.CloseAsync();
+        }
     }
 }
