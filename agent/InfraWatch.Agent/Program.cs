@@ -32,6 +32,15 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        try
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+        }
+        catch
+        {
+            // Ignora em modo Windows Service sem console anexado
+        }
+
         var cli = CliArguments.Parse(args);
 
         // Modo helper de sessão interativa lançado pelo serviço em Session 0

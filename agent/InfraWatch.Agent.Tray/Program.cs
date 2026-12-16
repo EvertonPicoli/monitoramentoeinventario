@@ -37,6 +37,7 @@ internal static class Program
     {
         var restartService = false;
         var enrollAndRestart = false;
+        var runDiagnose = false;
         string? serverUrl = null;
         string? token = null;
         string? resultFile = null;
@@ -51,6 +52,9 @@ internal static class Program
                 case "--enroll-and-restart":
                     enrollAndRestart = true;
                     break;
+                case "--run-diagnose":
+                    runDiagnose = true;
+                    break;
                 case "--server" when i + 1 < args.Length:
                     serverUrl = args[++i];
                     break;
@@ -63,13 +67,17 @@ internal static class Program
             }
         }
 
-        if (!restartService && !enrollAndRestart)
+        if (!restartService && !enrollAndRestart && !runDiagnose)
         {
             return null;
         }
 
         AgentActionResult result;
-        if (enrollAndRestart)
+        if (runDiagnose)
+        {
+            result = AgentActionRunner.ExecuteLocalDiagnosticsDirectAsync().GetAwaiter().GetResult();
+        }
+        else if (enrollAndRestart)
         {
             if (string.IsNullOrWhiteSpace(serverUrl) || string.IsNullOrWhiteSpace(token))
             {

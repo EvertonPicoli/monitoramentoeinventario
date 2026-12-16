@@ -51,6 +51,16 @@ public static class AgentActionRunner
 
     public static async Task<AgentActionResult> RunLocalDiagnosticsAsync(CancellationToken ct = default)
     {
+        if (IsCurrentProcessAdministrator())
+        {
+            return await ExecuteLocalDiagnosticsDirectAsync(ct);
+        }
+
+        return await RunElevatedSelfCommandAsync(new[] { "--run-diagnose" }, ct);
+    }
+
+    public static async Task<AgentActionResult> ExecuteLocalDiagnosticsDirectAsync(CancellationToken ct = default)
+    {
         var agentExe = FindAgentExecutablePath();
         if (agentExe is null)
         {

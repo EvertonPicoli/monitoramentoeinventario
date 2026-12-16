@@ -565,21 +565,37 @@ public sealed class WmiInventoryCollector : IInventoryCollector
     private Dictionary<string, bool> CollectSmartPredictStatus(List<string> warnings, ref bool isPartial)
     {
         var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        ExecuteWmiQuery(
-            @"root\wmi",
-            "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus",
-            obj =>
+        try
+        {
+            var scope = new ManagementScope(@"root\wmi");
+            scope.Connect();
+            using var searcher = new ManagementObjectSearcher(
+                scope,
+                new ObjectQuery("SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus"));
+            using var collection = searcher.Get();
+            foreach (var obj in collection)
             {
-                var instance = GetString(obj, "InstanceName");
-                var predict = GetBool(obj, "PredictFailure");
-                if (!string.IsNullOrWhiteSpace(instance) && predict.HasValue)
+                using (obj)
                 {
-                    result[instance] = predict.Value;
+                    var instance = GetString(obj, "InstanceName");
+                    var predict = GetBool(obj, "PredictFailure");
+                    if (!string.IsNullOrWhiteSpace(instance) && predict.HasValue)
+                    {
+                        result[instance] = predict.Value;
+                    }
                 }
-            },
-            "MSStorageDriver_FailurePredictStatus",
-            warnings,
-            ref isPartial);
+            }
+        }
+        catch (ManagementException ex) when (ex.ErrorCode is ManagementStatus.NotSupported or ManagementStatus.InvalidClass or ManagementStatus.InvalidNamespace)
+        {
+            // Normal em sistemas com discos NVMe (que usam NVMe IOCTL / MSFT_StorageReliabilityCounter em vez da classe ATA legada)
+        }
+        catch (Exception ex)
+        {
+            isPartial = true;
+            warnings.Add($"WMI 'MSStorageDriver_FailurePredictStatus' (root\\wmi) indisponível: {ex.Message}");
+            _logger.LogDebug(ex, "Falha ao consultar MSStorageDriver_FailurePredictStatus");
+        }
 
         return result;
     }
