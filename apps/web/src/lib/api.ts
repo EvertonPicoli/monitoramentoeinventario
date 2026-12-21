@@ -20,7 +20,7 @@ export class ApiError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_URL as string | undefined;
+  const configured = (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL) as string | undefined;
   if (!configured) return '';
   return configured.replace(/\/$/, '');
 }

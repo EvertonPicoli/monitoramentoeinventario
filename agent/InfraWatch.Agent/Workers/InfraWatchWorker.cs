@@ -77,6 +77,24 @@ public sealed class InfraWatchWorker : BackgroundService
             _logger.LogWarning(ex, "Falha na coleta inicial de saúde de discos.");
         }
 
+        try
+        {
+            await _orchestrator.CollectAndEnqueueProcessesAsync(identity, stoppingToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha na coleta inicial de processos em execução.");
+        }
+
+        try
+        {
+            await _orchestrator.CollectAndSendLocalUsersAsync(identity, stoppingToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha na coleta inicial de usuários locais.");
+        }
+
         // Timers independentes por tipo de coleta
         var loops = new[]
         {
@@ -108,7 +126,16 @@ public sealed class InfraWatchWorker : BackgroundService
                 ct => _orchestrator.SendDiagnosticsAsync(identity, ct), stoppingToken),
 
             RunPeriodicLoopAsync("DiskHealth", () => TimeSpan.FromMinutes(Math.Max(1, _options.DiskHealthIntervalMinutes)),
-                ct => _orchestrator.CollectAndEnqueueDiskHealthAsync(identity, ct), stoppingToken)
+                ct => _orchestrator.CollectAndEnqueueDiskHealthAsync(identity, ct), stoppingToken),
+
+            RunPeriodicLoopAsync("Processes", () => TimeSpan.FromSeconds(Math.Max(10, _options.ProcessCollectionIntervalSeconds)),
+                ct => _orchestrator.CollectAndEnqueueProcessesAsync(identity, ct), stoppingToken),
+
+            RunPeriodicLoopAsync("RmmCommands", () => TimeSpan.FromSeconds(10),
+                ct => _orchestrator.PollAndExecuteRmmCommandsAsync(identity, ct), stoppingToken),
+
+            RunPeriodicLoopAsync("LocalUsers", () => TimeSpan.FromMinutes(5),
+                ct => _orchestrator.CollectAndSendLocalUsersAsync(identity, ct), stoppingToken)
         };
 
         await Task.WhenAll(loops);

@@ -40,67 +40,89 @@ public sealed class SupportChatForm : Form
         BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f);
 
-        // Cabeçalho corporativo azul-marinho
+        // Cabeçalho corporativo azul-marinho (responsivo via TableLayoutPanel)
         var headerPanel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 86,
+            Height = 88,
             BackColor = Color.FromArgb(15, 23, 42),
             Padding = new Padding(18, 12, 18, 12)
+        };
+
+        var headerGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent
+        };
+        headerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        headerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var headerTextStack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
         };
 
         var titleLabel = new Label
         {
             Text = WindowTitle,
             ForeColor = Color.White,
-            Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
             AutoSize = true,
-            Location = new Point(18, 12)
+            Margin = new Padding(0, 0, 0, 2)
         };
 
         _ticketNumberLabel = new Label
         {
-            Text = "Abrindo chamado...",
+            Text = "Atendimento Online",
             ForeColor = Color.FromArgb(148, 163, 184),
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
             AutoSize = true,
-            Location = new Point(18, 39)
+            Margin = new Padding(0, 0, 0, 2)
         };
 
         _technicianLabel = new Label
         {
             Text = "Conectando ao suporte técnico...",
             ForeColor = Color.FromArgb(203, 213, 225),
-            Font = new Font("Segoe UI", 8.5f),
+            Font = new Font("Segoe UI", 8.3f),
             AutoSize = true,
-            Location = new Point(18, 58)
+            Margin = new Padding(0)
         };
+
+        headerTextStack.Controls.Add(titleLabel);
+        headerTextStack.Controls.Add(_ticketNumberLabel);
+        headerTextStack.Controls.Add(_technicianLabel);
 
         _statusBadgeLabel = new Label
         {
             Text = "Conectando...",
             ForeColor = Color.White,
             BackColor = Color.FromArgb(71, 85, 105),
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
             AutoSize = false,
-            Size = new Size(195, 26),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(332, 16),
+            Size = new Size(146, 28),
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(10, 0, 0, 0),
             TextAlign = ContentAlignment.MiddleCenter
         };
 
-        headerPanel.Controls.Add(titleLabel);
-        headerPanel.Controls.Add(_ticketNumberLabel);
-        headerPanel.Controls.Add(_technicianLabel);
-        headerPanel.Controls.Add(_statusBadgeLabel);
+        headerGrid.Controls.Add(headerTextStack, 0, 0);
+        headerGrid.Controls.Add(_statusBadgeLabel, 1, 0);
+        headerPanel.Controls.Add(headerGrid);
 
-        // Painel inferior (entrada de texto + botões)
+        // Painel inferior (entrada de texto + botões responsivos)
         var bottomPanel = new Panel
         {
             Dock = DockStyle.Bottom,
             Height = 132,
             BackColor = Color.White,
-            Padding = new Padding(14, 10, 14, 10)
+            Padding = new Padding(14, 10, 14, 8)
         };
 
         var topSeparator = new Panel
@@ -110,19 +132,41 @@ public sealed class SupportChatForm : Form
             BackColor = Color.FromArgb(226, 232, 240)
         };
 
+        var composerGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 2,
+            BackColor = Color.White,
+            Padding = new Padding(0, 8, 0, 0)
+        };
+        composerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        composerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128f));
+        composerGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        composerGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));
+
         _inputTextBox = new TextBox
         {
             Multiline = true,
             ScrollBars = ScrollBars.Vertical,
             AcceptsReturn = false,
             Font = new Font("Segoe UI", 9.5f),
-            PlaceholderText = "Digite sua mensagem para o suporte... (Enter envia, Shift+Enter quebra linha)",
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
-            Location = new Point(14, 10),
-            Size = new Size(396, 78),
+            PlaceholderText = "Digite sua mensagem... (Enter envia)",
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 10, 2),
             Enabled = false
         };
         _inputTextBox.KeyDown += OnInputKeyDown;
+
+        var buttonsStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 0, 0, 2)
+        };
+        buttonsStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        buttonsStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
         _sendButton = new Button
         {
@@ -131,9 +175,8 @@ public sealed class SupportChatForm : Form
             BackColor = Color.FromArgb(37, 99, 235),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(420, 10),
-            Size = new Size(110, 36),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 3),
             Cursor = Cursors.Hand,
             Enabled = false
         };
@@ -142,36 +185,38 @@ public sealed class SupportChatForm : Form
 
         _newTicketButton = new Button
         {
-            Text = "Novo Chamado",
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Text = "Novo Atendimento",
+            Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
             BackColor = Color.FromArgb(22, 163, 74),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(420, 52),
-            Size = new Size(110, 36),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 3, 0, 0),
             Cursor = Cursors.Hand,
             Enabled = false
         };
         _newTicketButton.FlatAppearance.BorderSize = 0;
         _newTicketButton.Click += async (_, _) => await OpenTicketAsync(forceNew: true);
 
+        buttonsStack.Controls.Add(_sendButton, 0, 0);
+        buttonsStack.Controls.Add(_newTicketButton, 0, 1);
+
         _footerStatusLabel = new Label
         {
             Text = "Iniciando atendimento...",
             ForeColor = Color.FromArgb(100, 116, 139),
             Font = new Font("Segoe UI", 8.2f),
-            Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
-            Location = new Point(14, 96),
-            Size = new Size(516, 24),
+            Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true
         };
 
-        bottomPanel.Controls.Add(_inputTextBox);
-        bottomPanel.Controls.Add(_sendButton);
-        bottomPanel.Controls.Add(_newTicketButton);
-        bottomPanel.Controls.Add(_footerStatusLabel);
+        composerGrid.Controls.Add(_inputTextBox, 0, 0);
+        composerGrid.Controls.Add(buttonsStack, 1, 0);
+        composerGrid.Controls.Add(_footerStatusLabel, 0, 1);
+        composerGrid.SetColumnSpan(_footerStatusLabel, 2);
+
+        bottomPanel.Controls.Add(composerGrid);
         bottomPanel.Controls.Add(topSeparator);
 
         // Área central de mensagens
@@ -356,9 +401,7 @@ public sealed class SupportChatForm : Form
         _currentTicketId = detail.Ticket.Id;
 
         var ticket = detail.Ticket;
-        _ticketNumberLabel.Text = string.IsNullOrWhiteSpace(ticket.TicketNumber)
-            ? $"Chamado {ticket.Id.ToString("D")[..8]}"
-            : $"Chamado #{ticket.TicketNumber} — {ticket.Subject}";
+        _ticketNumberLabel.Text = "Atendimento Online — Suporte Técnico";
 
         _technicianLabel.Text = string.IsNullOrWhiteSpace(ticket.AssignedToUserName)
             ? "Aguardando atribuição de técnico"

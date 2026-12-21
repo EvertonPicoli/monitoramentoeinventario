@@ -23,13 +23,26 @@ public sealed partial class WindowsEventLogCollector : IEventCollector
         "BugCheck",
         "Microsoft-Windows-WHEA-Logger",
         "Microsoft-Windows-Kernel-Power",
+        "Microsoft-Windows-Kernel-General",
         "Disk",
+        "stornvme",
+        "volsnap",
         "Ntfs",
         "Microsoft-Windows-Ntfs",
         "Service Control Manager",
         "Microsoft-Windows-WindowsUpdateClient",
         "Application Error",
-        "Windows Error Reporting"
+        "Application Hang",
+        "Windows Error Reporting",
+        ".NET Runtime",
+        "nvlddmkm",
+        "Display",
+        "Microsoft-Windows-Resource-Exhaustion-Detector",
+        "Microsoft-Windows-DNS-Client",
+        "Tcpip",
+        "TPM",
+        "VSS",
+        "EventLog"
     };
 
     private readonly ILogger<WindowsEventLogCollector> _logger;
@@ -158,21 +171,28 @@ public sealed partial class WindowsEventLogCollector : IEventCollector
 
     private static bool IsRelevantEvent(string provider, int eventId, byte level)
     {
+        // Evita auto-eco de logs internos do próprio agente
+        if (provider.StartsWith("InfraWatch", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         // Kernel-Power 41 (Unexpected shutdown / reboot)
         if (provider.Equals("Microsoft-Windows-Kernel-Power", StringComparison.OrdinalIgnoreCase) && eventId == 41)
         {
             return true;
         }
 
-        // Qualquer evento Crítico (Level 1) ou de provedor monitorado em Error/Critical (Level <= 2)
-        if (level == 1)
+        // Captura TODOS os eventos Críticos (Level 1) e Erros (Level 2) de System e Application
+        if (level is 1 or 2)
         {
             return true;
         }
 
-        if (CriticalProviders.Contains(provider))
+        // Para Avisos (Level 3), filtra pelos provedores críticos de infraestrutura/estabilidade
+        if (level == 3 && CriticalProviders.Contains(provider))
         {
-            return level <= 3;
+            return true;
         }
 
         return false;

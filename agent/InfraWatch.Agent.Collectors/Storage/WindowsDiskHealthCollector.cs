@@ -1486,27 +1486,30 @@ public static class DiskHealthEvaluator
             issues.Add($"Erros de comunicação/cabo SATA (UltraDMA CRC: {crcErrors}) — verifique o cabo ou a porta.");
         }
 
-        // 6. Desgaste de SSD / NVMe
+        // 6. Desgaste de SSD / NVMe — padrão de mercado (CrystalDiskInfo / HDSentinel / Kingston SSD Manager):
+        // a saúde máxima do disco nunca ultrapassa a vida útil restante (100% - desgaste).
         if (snapshot.WearPercentage.HasValue)
         {
             var wear = snapshot.WearPercentage.Value;
+            var lifeCap = (int)Math.Clamp(Math.Round(100.0 - wear), 0, 100);
+            score = Math.Min(score, lifeCap);
+
             if (wear >= 90)
             {
-                score -= 55;
+                score -= 20;
                 risk = MaxRisk(risk, DiskHealthRiskLevel.Critical);
                 issues.Add($"CRÍTICO: Desgaste do SSD/NVMe em {wear:F0}% (vida útil restante estimada: {remainingLife:F0}%) — planeje substituição imediata.");
             }
             else if (wear >= 75)
             {
-                score -= 30;
+                score -= 10;
                 risk = MaxRisk(risk, DiskHealthRiskLevel.Warning);
                 issues.Add($"Risco elevado: Desgaste do SSD/NVMe em {wear:F0}% (vida útil restante estimada: {remainingLife:F0}%).");
             }
             else if (wear >= 50)
             {
-                score -= 12;
                 risk = MaxRisk(risk, DiskHealthRiskLevel.Attention);
-                issues.Add($"Atenção: Desgaste moderado do SSD/NVMe em {wear:F0}%.");
+                issues.Add($"Atenção: Desgaste moderado do SSD/NVMe em {wear:F0}% (vida útil restante: {remainingLife:F0}%).");
             }
         }
 

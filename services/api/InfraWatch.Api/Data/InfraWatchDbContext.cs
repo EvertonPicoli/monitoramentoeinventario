@@ -83,6 +83,7 @@ public sealed class InfraWatchDbContext : DbContext
     public DbSet<HealthScoreRecord> HealthScoreRecords => Set<HealthScoreRecord>();
     public DbSet<AgentConfiguration> AgentConfigurations => Set<AgentConfiguration>();
     public DbSet<AgentVersion> AgentVersions => Set<AgentVersion>();
+    public DbSet<AgentUpdateRelease> AgentUpdateReleases => Set<AgentUpdateRelease>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
 
@@ -92,6 +93,10 @@ public sealed class InfraWatchDbContext : DbContext
     // Saúde de Discos (SMART / Bad Blocks / BitLocker)
     public DbSet<DiskHealthRecord> DiskHealthRecords => Set<DiskHealthRecord>();
 
+    // Processos em Execução (Snapshot mais recente por equipamento) & Cache VirusTotal
+    public DbSet<DeviceProcessSnapshot> DeviceProcessSnapshots => Set<DeviceProcessSnapshot>();
+    public DbSet<VirusTotalHashCache> VirusTotalHashCaches => Set<VirusTotalHashCache>();
+
     // Chamados e Bate-Papo de Suporte
     public DbSet<SupportTicket> SupportTickets => Set<SupportTicket>();
     public DbSet<SupportTicketMessage> SupportTicketMessages => Set<SupportTicketMessage>();
@@ -100,6 +105,13 @@ public sealed class InfraWatchDbContext : DbContext
     public DbSet<KnowledgeCase> KnowledgeCases => Set<KnowledgeCase>();
     public DbSet<DecisionFeedbackRecord> DecisionFeedbackRecords => Set<DecisionFeedbackRecord>();
     public DbSet<DeviceTelemetryBaseline> DeviceTelemetryBaselines => Set<DeviceTelemetryBaseline>();
+
+    // RMM (Comandos Remotos, Scripts, Catálogo de Softwares e Descoberta de Rede)
+    public DbSet<RemoteCommandRecord> RemoteCommands => Set<RemoteCommandRecord>();
+    public DbSet<ScriptTemplate> ScriptTemplates => Set<ScriptTemplate>();
+    public DbSet<SoftwareCatalogItem> SoftwareCatalogItems => Set<SoftwareCatalogItem>();
+    public DbSet<DiscoveredNetworkAsset> DiscoveredNetworkAssets => Set<DiscoveredNetworkAsset>();
+    public DbSet<DeviceLocalUser> DeviceLocalUsers => Set<DeviceLocalUser>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -161,6 +173,14 @@ public sealed class InfraWatchDbContext : DbContext
         modelBuilder.Entity<AgentVersion>().HasIndex(x => x.Version).IsUnique();
         modelBuilder.Entity<RemoteSession>().HasIndex(x => new { x.TenantId, x.DeviceId, x.StartedAtUtc });
         modelBuilder.Entity<DiskHealthRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.DiskIndex });
+        modelBuilder.Entity<DeviceProcessSnapshot>().HasIndex(x => new { x.TenantId, x.DeviceId }).IsUnique();
+        modelBuilder.Entity<DeviceProcessSnapshot>().HasIndex(x => new { x.TenantId, x.CompanyId });
+        modelBuilder.Entity<VirusTotalHashCache>().HasIndex(x => x.Sha256).IsUnique();
+        modelBuilder.Entity<DeviceProcessSnapshot>()
+            .HasOne(x => x.Device)
+            .WithMany()
+            .HasForeignKey(x => x.DeviceId)
+            .OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.TicketNumber }).IsUnique();
         modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.DeviceId, x.Status });
         modelBuilder.Entity<SupportTicket>().HasIndex(x => new { x.TenantId, x.CompanyId, x.Status, x.LastMessageAtUtc });
@@ -186,6 +206,19 @@ public sealed class InfraWatchDbContext : DbContext
             .WithMany()
             .HasForeignKey(x => x.DeviceId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<RemoteCommandRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.Status });
+        modelBuilder.Entity<RemoteCommandRecord>().HasIndex(x => new { x.TenantId, x.DeviceId, x.CreatedAtUtc });
+        modelBuilder.Entity<RemoteCommandRecord>()
+            .HasOne(x => x.Device)
+            .WithMany()
+            .HasForeignKey(x => x.DeviceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<ScriptTemplate>().HasIndex(x => new { x.TenantId, x.Category, x.Name });
+        modelBuilder.Entity<SoftwareCatalogItem>().HasIndex(x => new { x.TenantId, x.PackageId });
+        modelBuilder.Entity<DiscoveredNetworkAsset>().HasIndex(x => new { x.TenantId, x.CompanyId, x.DeviceId });
+        modelBuilder.Entity<DiscoveredNetworkAsset>().HasIndex(x => new { x.TenantId, x.CompanyId, x.IpAddress });
 
         // Global Query Filters para isolamento rigoroso de Multi-Tenancy
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())

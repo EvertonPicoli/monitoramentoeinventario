@@ -348,7 +348,9 @@ public sealed class HardwareChangeDetectionService(
         List<InventoryChangeItem> results,
         double confidence)
     {
-        if (!string.IsNullOrWhiteSpace(bas.SlotOrLocation) &&
+        // Monitores não possuem slot físico fixo — o Windows renumera DISPLAY-1..N de forma não determinística.
+        if (inc.Category != HardwareComponentCategory.Monitor &&
+            !string.IsNullOrWhiteSpace(bas.SlotOrLocation) &&
             !string.IsNullOrWhiteSpace(inc.SlotOrLocation) &&
             !string.Equals(bas.SlotOrLocation, inc.SlotOrLocation, StringComparison.OrdinalIgnoreCase))
         {

@@ -6,6 +6,8 @@ using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Processes;
+using InfraWatch.Contracts.Rmm;
 using InfraWatch.Contracts.Storage;
 using InfraWatch.Contracts.Tickets;
 using Microsoft.AspNetCore.Authorization;
@@ -25,7 +27,10 @@ public sealed class AgentIngressController(
     HardwareChangeDetectionService changeDetectionService,
     AlertEngineService alertEngine,
     DiagnosticAndHealthService diagnosticService,
-    IHubContext<TelemetryHub> hubContext) : ControllerBase
+    AuditService auditService,
+    VictoriaMetricsService victoriaMetrics,
+    IHubContext<TelemetryHub> hubContext,
+    IWebHostEnvironment env) : ControllerBase
 {
     private AuthenticatedAgentContext CurrentAgent =>
         (AuthenticatedAgentContext)(HttpContext.Items[AgentAuthenticationFilter.AgentContextItemKey]
@@ -181,6 +186,7 @@ public sealed class AgentIngressController(
         await db.SaveChangesAsync(ct);
 
         var alertBatch = new List<(Sensor Sensor, double? Value)>();
+        var vmPoints = new List<(Guid SensorId, double Value, DateTimeOffset TimestampUtc)>();
         foreach (var reading in request.Readings)
         {
             if (string.IsNullOrWhiteSpace(reading.SensorKey)) continue;
@@ -239,6 +245,10 @@ public sealed class AgentIngressController(
             }
 
             alertBatch.Add((sensor, numericValue));
+            if (numericValue.HasValue)
+            {
+                vmPoints.Add((sensor.Id, numericValue.Value, reading.CollectedAtUtc));
+            }
         }
 
         var storagePercentValues = existingSensors.Values
@@ -259,9 +269,24 @@ public sealed class AgentIngressController(
         device.LastSeenAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
 
+        if (vmPoints.Count > 0)
+        {
+            // VictoriaMetrics desativado — usando exclusivamente o banco relacional (SQLite / PostgreSQL).
+            _ = victoriaMetrics;
+        }
+
         await alertEngine.EvaluateSensorReadingsAsync(device, alertBatch, ct);
 
-        if (!device.LastHealthScore.HasValue || (DateTimeOffset.UtcNow - device.UpdatedAtUtc).TotalMinutes >= 2)
+        var lastHealthCalc = await db.HealthScoreRecords
+            .Where(h => h.DeviceId == device.Id)
+            .OrderByDescending(h => h.CalculatedAtUtc)
+            .Select(h => (DateTimeOffset?)h.CalculatedAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+        if (!device.LastHealthScore.HasValue ||
+            !device.LastComplianceScore.HasValue ||
+            !lastHealthCalc.HasValue ||
+            (DateTimeOffset.UtcNow - lastHealthCalc.Value).TotalMinutes >= 2)
         {
             try
             {
@@ -660,6 +685,66 @@ public sealed class AgentIngressController(
         return Ok(new { accepted = true, disksIngested = processedDisks.Count });
     }
 
+    [HttpPost("processes")]
+    [AgentAuth]
+    public async Task<IActionResult> IngestProcesses([FromBody] ProcessSnapshotBatchRequest request, CancellationToken ct)
+    {
+        if (request.BatchId == Guid.Empty)
+            throw new DomainException("INVALID_BATCH_ID", "BatchId é obrigatório e não pode ser vazio.", StatusCodes.Status400BadRequest);
+
+        var agent = CurrentAgent;
+        if (!await agentAuthService.TryRegisterBatchAsync(agent.TenantId, agent.DeviceId, request.BatchId, "processes", ct))
+            return Ok(new { accepted = true, deduplicated = true });
+
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var boundedProcesses = (request.Processes ?? []).Take(150).ToList();
+        var boundedConnections = (request.Connections ?? []).Take(500).ToList();
+        var collectedAt = request.CollectedAtUtc == default ? DateTimeOffset.UtcNow : request.CollectedAtUtc;
+
+        var snapshot = await db.DeviceProcessSnapshots
+            .FirstOrDefaultAsync(s => s.DeviceId == device.Id, ct);
+
+        if (snapshot is null)
+        {
+            snapshot = new DeviceProcessSnapshot
+            {
+                TenantId = agent.TenantId,
+                DeviceId = device.Id,
+                CompanyId = device.CompanyId
+            };
+            db.DeviceProcessSnapshots.Add(snapshot);
+        }
+
+        snapshot.CompanyId = device.CompanyId;
+        snapshot.TotalProcessCount = Math.Max(request.TotalProcessCount, boundedProcesses.Count);
+        snapshot.TotalCpuPercent = Math.Round(Math.Max(0d, request.TotalCpuPercent), 2);
+        snapshot.TotalMemoryBytes = Math.Max(0L, request.TotalMemoryBytes);
+        snapshot.ProcessesJson = JsonSerializer.Serialize(boundedProcesses);
+        snapshot.ConnectionsJson = JsonSerializer.Serialize(boundedConnections);
+        snapshot.CollectedAtUtc = collectedAt;
+
+        device.LastSeenAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        var payload = new
+        {
+            DeviceId = device.Id,
+            Type = "processes",
+            TotalProcessCount = snapshot.TotalProcessCount,
+            ProcessesCount = boundedProcesses.Count,
+            ConnectionsCount = boundedConnections.Count,
+            ReceivedAtUtc = DateTimeOffset.UtcNow
+        };
+        var deviceGroup = TelemetryHub.GetDeviceGroupName(agent.TenantId, device.Id);
+        await hubContext.Clients.Group(deviceGroup).SendAsync("TelemetryReceived", payload, ct);
+        await hubContext.Clients.Groups(TelemetryHub.GetTargetGroups(agent.TenantId, device.CompanyId))
+            .SendAsync("TelemetryReceived", payload, ct);
+
+        return Ok(new { accepted = true, processesIngested = boundedProcesses.Count, connectionsIngested = boundedConnections.Count });
+    }
+
     private static string? Truncate(string? value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
@@ -669,13 +754,14 @@ public sealed class AgentIngressController(
 
     [HttpGet("configuration")]
     [AgentAuth]
-    public async Task<ActionResult<AgentConfigurationResponse>> GetConfiguration(CancellationToken ct)
+    public async Task<IActionResult> GetConfiguration(CancellationToken ct)
     {
         var agent = CurrentAgent;
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
             ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
 
         var config = await agentAuthService.BuildConfigurationAsync(device, ct);
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == device.CompanyId, ct);
 
         var installation = await db.AgentInstallations.FirstOrDefaultAsync(a => a.DeviceId == device.Id, ct);
         if (installation is not null)
@@ -685,7 +771,53 @@ public sealed class AgentIngressController(
             await db.SaveChangesAsync(ct);
         }
 
-        return Ok(config);
+        var jsonNode = JsonSerializer.SerializeToNode(config, new JsonSerializerOptions(JsonSerializerDefaults.Web))?.AsObject()
+            ?? new System.Text.Json.Nodes.JsonObject();
+        jsonNode["usbStorageBlocked"] = company?.UsbStorageBlocked ?? false;
+        jsonNode["usbUnlockDurationMinutes"] = company?.UsbUnlockDurationMinutes ?? 30;
+        jsonNode["hasUsbPassword"] = !string.IsNullOrEmpty(company?.UsbUnlockPasswordHash);
+        jsonNode["usbPolicyUpdatedAtUtc"] = company?.UsbPolicyUpdatedAtUtc;
+
+        return Ok(jsonNode);
+    }
+
+    [HttpPost("usb/verify-password")]
+    [AgentAuth]
+    public async Task<IActionResult> VerifyUsbPassword([FromBody] VerifyUsbPasswordRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var device = await db.Devices.AsNoTracking().FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == device.CompanyId, ct)
+            ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
+
+        var isValid = !string.IsNullOrEmpty(company.UsbUnlockPasswordHash)
+            && !string.IsNullOrEmpty(request.Password)
+            && UsbPasswordHasher.VerifyUsbPassword(request.Password, company.UsbUnlockPasswordHash);
+
+        var action = isValid ? "USB_STORAGE_UNLOCKED" : "USB_STORAGE_UNLOCK_FAILED";
+        await auditService.RecordAsync(
+            action,
+            nameof(Device),
+            device.Id.ToString(),
+            new
+            {
+                device.Hostname,
+                device.CompanyId,
+                company.UsbUnlockDurationMinutes
+            },
+            agent.TenantId,
+            ct);
+
+        return Ok(new
+        {
+            valid = isValid,
+            durationMinutes = company.UsbUnlockDurationMinutes,
+            message = isValid
+                ? $"Pendrive liberado temporariamente por {company.UsbUnlockDurationMinutes} minutos."
+                : "Senha incorreta para liberação de pendrive."
+        });
     }
 
     [HttpPost("diagnostics")]
@@ -1071,4 +1203,285 @@ public sealed class AgentIngressController(
         Body = message.Body,
         SentAtUtc = message.SentAtUtc
     };
+
+    [HttpGet("commands/pending")]
+    [AgentAuth]
+    public async Task<ActionResult<List<RemoteCommandDispatchDto>>> GetPendingCommands(CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var now = DateTimeOffset.UtcNow;
+
+        var pending = await db.RemoteCommands
+            .Where(c => c.DeviceId == agent.DeviceId && c.Status == RemoteCommandStatus.Pending)
+            .OrderBy(c => c.CreatedAtUtc)
+            .Take(5)
+            .ToListAsync(ct);
+
+        if (pending.Count == 0)
+            return Ok(new List<RemoteCommandDispatchDto>());
+
+        foreach (var cmd in pending)
+        {
+            cmd.Status = RemoteCommandStatus.Running;
+            cmd.DispatchedAtUtc = now;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var result = pending.Select(c => new RemoteCommandDispatchDto(
+            c.Id,
+            c.DeviceId,
+            c.CommandType,
+            c.Payload,
+            c.TimeoutSeconds,
+            c.CreatedAtUtc
+        )).ToList();
+
+        return Ok(result);
+    }
+
+    [HttpPost("commands/{commandId:guid}/result")]
+    [AgentAuth]
+    public async Task<IActionResult> SubmitCommandResult(
+        Guid commandId,
+        [FromBody] RemoteCommandResultDto request,
+        CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var cmd = await db.RemoteCommands
+            .FirstOrDefaultAsync(c => c.Id == commandId && c.DeviceId == agent.DeviceId, ct)
+            ?? throw new DomainException("COMMAND_NOT_FOUND", "Comando remoto não encontrado.", StatusCodes.Status404NotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        cmd.Status = request.Status;
+        cmd.ExitCode = request.ExitCode;
+        cmd.StdOut = request.StdOut;
+        cmd.StdErr = request.StdErr;
+        cmd.CompletedAtUtc = request.CompletedAtUtc == default ? now : request.CompletedAtUtc;
+
+        if (cmd.CommandType == RemoteCommandType.NetworkDiscovery &&
+            request.Status == RemoteCommandStatus.Succeeded &&
+            !string.IsNullOrWhiteSpace(request.StdOut))
+        {
+            var device = await db.Devices.AsNoTracking().FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct);
+            if (device is not null)
+            {
+                try
+                {
+                    var assets = JsonSerializer.Deserialize<List<DiscoveredNetworkAssetDto>>(
+                        request.StdOut,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+                    if (assets is not null)
+                    {
+                        var existing = await db.DiscoveredNetworkAssets
+                            .Where(a => a.DeviceId == device.Id && a.CompanyId == device.CompanyId)
+                            .ToListAsync(ct);
+                        db.DiscoveredNetworkAssets.RemoveRange(existing);
+
+                        foreach (var a in assets)
+                        {
+                            if (string.IsNullOrWhiteSpace(a.IpAddress)) continue;
+                            db.DiscoveredNetworkAssets.Add(new DiscoveredNetworkAsset
+                            {
+                                TenantId = agent.TenantId,
+                                DeviceId = device.Id,
+                                CompanyId = device.CompanyId,
+                                IpAddress = Truncate(a.IpAddress, 64) ?? string.Empty,
+                                Hostname = Truncate(a.Hostname, 200),
+                                MacAddress = Truncate(a.MacAddress, 64),
+                                AssetType = Truncate(a.AssetType, 80) ?? "Estação",
+                                OpenPorts = Truncate(a.OpenPorts, 500) ?? string.Empty,
+                                IsOnline = a.IsOnline,
+                                LatencyMs = a.LatencyMs,
+                                DiscoveredAtUtc = cmd.CompletedAtUtc.Value
+                            });
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Se o StdOut não for um JSON válido de ativos descobertos, mantém apenas o resultado bruto no comando.
+                }
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { accepted = true, commandId = cmd.Id, status = cmd.Status });
+    }
+
+    [HttpGet("updates/{id:guid}/download")]
+    [AgentAuth]
+    public async Task<IActionResult> DownloadAgentUpdate(Guid id, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var release = await db.AgentUpdateReleases
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == id && r.TenantId == agent.TenantId, ct);
+
+        if (release is null)
+            return NotFound(new { code = "RELEASE_NOT_FOUND", message = "Versão de atualização não encontrada." });
+
+        var baseDir = Path.GetFullPath(Path.Combine(env.ContentRootPath, "App_Data", "agent-updates"));
+        var safeFileName = Path.GetFileName(release.StorageFileName);
+        var fullPath = Path.GetFullPath(Path.Combine(baseDir, safeFileName));
+        if (!fullPath.StartsWith(baseDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { code = "INVALID_FILE_PATH", message = "Caminho de arquivo inválido." });
+
+        if (!System.IO.File.Exists(fullPath))
+            return NotFound(new { code = "FILE_NOT_FOUND", message = "Arquivo MSI não encontrado no armazenamento." });
+
+        Response.Headers["X-InfraWatch-Sha256"] = release.Sha256;
+        var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        return File(stream, "application/octet-stream", Path.GetFileName(release.FileName));
+    }
+
+    [HttpPost("local-users")]
+    [AgentAuth]
+    public async Task<IActionResult> ReportLocalUsers([FromBody] ReportLocalUsersRequest request, CancellationToken ct)
+    {
+        var agent = CurrentAgent;
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == agent.DeviceId, ct)
+            ?? throw new DomainException("DEVICE_NOT_FOUND", "Dispositivo não encontrado.", StatusCodes.Status404NotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var incoming = (request.Users ?? [])
+            .Where(u => !string.IsNullOrWhiteSpace(u.Username))
+            .GroupBy(u => u.Username.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        var existingAll = await db.DeviceLocalUsers
+            .Where(u => u.DeviceId == agent.DeviceId)
+            .ToListAsync(ct);
+
+        var hadPreviousSnapshot = existingAll.Count > 0;
+        var activeByUsername = existingAll
+            .Where(u => !u.IsRemoved)
+            .ToDictionary(u => u.Username, StringComparer.OrdinalIgnoreCase);
+
+        var allByUsername = existingAll
+            .ToDictionary(u => u.Username, StringComparer.OrdinalIgnoreCase);
+
+        var incomingUsernames = incoming
+            .Select(u => u.Username.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var addedCount = 0;
+        var removedCount = 0;
+
+        foreach (var item in incoming)
+        {
+            var username = Truncate(item.Username.Trim(), 128) ?? item.Username.Trim();
+            var isNewActive = !activeByUsername.ContainsKey(username);
+
+            if (allByUsername.TryGetValue(username, out var existing))
+            {
+                existing.FullName = Truncate(item.FullName, 256);
+                existing.Sid = Truncate(item.Sid, 128);
+                existing.IsEnabled = item.IsEnabled;
+                existing.IsAdmin = item.IsAdmin;
+                existing.PasswordRequired = item.PasswordRequired;
+                existing.Description = Truncate(item.Description, 512);
+                existing.LastSeenAtUtc = now;
+                existing.IsRemoved = false;
+                existing.RemovedAtUtc = null;
+            }
+            else
+            {
+                var entity = new DeviceLocalUser
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = agent.DeviceId,
+                    Username = username,
+                    FullName = Truncate(item.FullName, 256),
+                    Sid = Truncate(item.Sid, 128),
+                    IsEnabled = item.IsEnabled,
+                    IsAdmin = item.IsAdmin,
+                    PasswordRequired = item.PasswordRequired,
+                    Description = Truncate(item.Description, 512),
+                    LastSeenAtUtc = now,
+                    IsRemoved = false,
+                    RemovedAtUtc = null
+                };
+                db.DeviceLocalUsers.Add(entity);
+                allByUsername[username] = entity;
+            }
+
+            if (hadPreviousSnapshot && isNewActive)
+            {
+                addedCount++;
+                var perfil = item.IsAdmin ? "Administrador" : "Usuário padrão";
+                db.AlertInstances.Add(new AlertInstance
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    DeduplicationKey = $"local-user-added:{device.Id}:{username.ToLowerInvariant()}",
+                    Category = "Security",
+                    Severity = item.IsAdmin ? AlertSeverity.Critical : AlertSeverity.Warning,
+                    Status = AlertStatus.Open,
+                    Title = $"Novo usuário local criado: {username}",
+                    Message = $"O usuário local '{username}' ({perfil}) foi adicionado em {device.Hostname}.",
+                    OpenedAtUtc = now,
+                    LastTriggeredAtUtc = now
+                });
+
+                await auditService.RecordAsync(
+                    "LOCAL_USER_ADDED",
+                    nameof(DeviceLocalUser),
+                    device.Id.ToString(),
+                    new { deviceId = device.Id, device.Hostname, username, item.IsAdmin, item.IsEnabled, item.Sid },
+                    tenantIdOverride: agent.TenantId,
+                    ct: ct);
+            }
+        }
+
+        if (hadPreviousSnapshot)
+        {
+            foreach (var removed in activeByUsername.Values.Where(u => !incomingUsernames.Contains(u.Username)))
+            {
+                removed.IsRemoved = true;
+                removed.RemovedAtUtc = now;
+                removedCount++;
+
+                db.AlertInstances.Add(new AlertInstance
+                {
+                    TenantId = agent.TenantId,
+                    DeviceId = device.Id,
+                    DeduplicationKey = $"local-user-removed:{device.Id}:{removed.Username.ToLowerInvariant()}",
+                    Category = "Security",
+                    Severity = AlertSeverity.Warning,
+                    Status = AlertStatus.Open,
+                    Title = $"Usuário local excluído: {removed.Username}",
+                    Message = $"O usuário local '{removed.Username}' foi excluído de {device.Hostname}.",
+                    OpenedAtUtc = now,
+                    LastTriggeredAtUtc = now
+                });
+
+                await auditService.RecordAsync(
+                    "LOCAL_USER_REMOVED",
+                    nameof(DeviceLocalUser),
+                    device.Id.ToString(),
+                    new { deviceId = device.Id, device.Hostname, username = removed.Username, removed.IsAdmin, removed.Sid },
+                    tenantIdOverride: agent.TenantId,
+                    ct: ct);
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { accepted = true, received = incoming.Count, added = addedCount, removed = removedCount, baseline = !hadPreviousSnapshot });
+    }
 }
+
+public sealed record VerifyUsbPasswordRequest(string Password);
+
+public sealed record ReportLocalUsersRequest(IReadOnlyList<LocalUserIngressItem> Users);
+
+public sealed record LocalUserIngressItem(
+    string Username,
+    string? FullName,
+    string? Sid,
+    bool IsEnabled,
+    bool IsAdmin,
+    bool PasswordRequired,
+    string? Description);

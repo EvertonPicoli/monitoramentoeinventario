@@ -9,6 +9,7 @@ import {
   Columns2,
   GripVertical,
   Headset,
+  History,
   Kanban,
   List,
   Loader2,
@@ -43,7 +44,7 @@ import type {
   SupportTicketSummary,
 } from '@/types/api';
 
-type ViewMode = 'kanban' | 'list';
+type ViewMode = 'kanban' | 'list' | 'history';
 type DockMode = 'single' | 'split' | 'minimized';
 type TicketFilterTab = 'all' | 'open' | 'in_progress' | 'resolved';
 type PriorityFilter = 'all' | SupportTicketPriority;
@@ -121,7 +122,7 @@ const KANBAN_COLUMNS: KanbanColumnDef[] = [
   {
     id: 'Resolved',
     title: 'Resolvidos / Fechados',
-    subtitle: 'Atendimentos concluídos',
+    subtitle: 'Concluídos hoje · arquivados às 00h',
     statuses: ['Resolved', 'Closed'],
     dropStatus: 'Resolved',
     dotClass: 'bg-emerald-500',
@@ -150,6 +151,19 @@ function extractTicketList(
   if (!res) return [];
   if (Array.isArray(res)) return res;
   return Array.isArray(res.items) ? res.items : [];
+}
+
+function getStartOfTodayMs(): number {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+
+function isArchivedTicket(t: SupportTicketSummary, startOfTodayMs: number): boolean {
+  if (t.status !== 'Resolved' && t.status !== 'Closed') return false;
+  const referenceDate = t.closedAtUtc ?? t.lastMessageAtUtc ?? t.openedAtUtc;
+  const timestamp = Date.parse(referenceDate);
+  if (Number.isNaN(timestamp)) return false;
+  return timestamp < startOfTodayMs;
 }
 
 function formatMessageTime(value?: string | null): string {
@@ -820,11 +834,22 @@ export function TicketsPage() {
 
   const urlTicketId = searchParams.get('ticketId');
 
-  // Modo de visualização: Kanban (padrão) ou Lista (split-pane)
+  // Modo de visualização: Kanban (padrão), Lista (split-pane) ou Histórico de Chamados
   const [viewMode, setViewMode] = useState<ViewMode>('kanban');
   const [statusTab, setStatusTab] = useState<TicketFilterTab>('all');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
   const [searchTerm, setSearchTerm] = useState('');
+
+  // Controle automático da virada do dia (00:00 local) para arquivamento sem F5
+  const [dayKey, setDayKey] = useState<number>(() => getStartOfTodayMs());
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      const currentStartOfToday = getStartOfTodayMs();
+      setDayKey((prev) => (prev === currentStartOfToday ? prev : currentStartOfToday));
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   // Gerenciamento simultâneo de até 4 chamados abertos
   const [openChatIds, setOpenChatIds] = useState<string[]>(() =>
@@ -945,33 +970,47 @@ export function TicketsPage() {
     setDockMode((prev) => (prev === 'minimized' ? 'single' : prev));
   }, [urlTicketId]);
 
-  // Contadores resumidos para o cabeçalho e abas do modo Lista
+  // Separação automática: chamados do quadro de hoje vs. arquivados após 00:00
+  const activeBoardTickets = useMemo(
+    () => allTickets.filter((t) => !isArchivedTicket(t, dayKey)),
+    [allTickets, dayKey]
+  );
+
+  const archivedTickets = useMemo(
+    () => allTickets.filter((t) => isArchivedTicket(t, dayKey)),
+    [allTickets, dayKey]
+  );
+
+  // Contadores resumidos para o cabeçalho e abas do modo Lista (apenas chamados não arquivados)
   const summaryCounts = useMemo(() => {
-    const open = allTickets.filter((t) => t.status === 'Open').length;
-    const inProgress = allTickets.filter((t) => t.status === 'InProgress').length;
-    const waitingUser = allTickets.filter((t) => t.status === 'WaitingUser').length;
-    const resolved = allTickets.filter(
+    const open = activeBoardTickets.filter((t) => t.status === 'Open').length;
+    const inProgress = activeBoardTickets.filter((t) => t.status === 'InProgress').length;
+    const waitingUser = activeBoardTickets.filter((t) => t.status === 'WaitingUser').length;
+    const resolved = activeBoardTickets.filter(
       (t) => t.status === 'Resolved' || t.status === 'Closed'
     ).length;
-    const unreadTotal = allTickets.reduce((sum, t) => sum + (t.unreadForTechCount || 0), 0);
+    const unreadTotal = activeBoardTickets.reduce(
+      (sum, t) => sum + (t.unreadForTechCount || 0),
+      0
+    );
     return {
-      all: allTickets.length,
+      all: activeBoardTickets.length,
       open,
       inProgressOnly: inProgress,
       in_progress: inProgress + waitingUser,
       waitingUser,
       resolved,
       unreadTotal,
+      archived: archivedTickets.length,
     };
-  }, [allTickets]);
+  }, [activeBoardTickets, archivedTickets.length]);
 
-  // Filtro base (busca + prioridade) usado tanto no Kanban quanto na Lista
-  const baseFilteredTickets = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return allTickets.filter((ticket) => {
+  const matchesSearchAndPriority = useCallback(
+    (ticket: SupportTicketSummary) => {
       if (priorityFilter !== 'all' && ticket.priority !== priorityFilter) {
         return false;
       }
+      const q = searchTerm.trim().toLowerCase();
       if (!q) return true;
       return (
         ticket.ticketNumber.toLowerCase().includes(q) ||
@@ -982,8 +1021,21 @@ export function TicketsPage() {
         (ticket.assignedToUserName ?? '').toLowerCase().includes(q) ||
         (ticket.lastMessagePreview ?? '').toLowerCase().includes(q)
       );
-    });
-  }, [allTickets, priorityFilter, searchTerm]);
+    },
+    [priorityFilter, searchTerm]
+  );
+
+  // Filtro base (busca + prioridade) usado tanto no Kanban quanto na Lista do Dia
+  const baseFilteredTickets = useMemo(
+    () => activeBoardTickets.filter(matchesSearchAndPriority),
+    [activeBoardTickets, matchesSearchAndPriority]
+  );
+
+  // Filtro aplicado ao Histórico de Chamados arquivados
+  const filteredArchivedTickets = useMemo(
+    () => archivedTickets.filter(matchesSearchAndPriority),
+    [archivedTickets, matchesSearchAndPriority]
+  );
 
   // Lista filtrada por sub-aba de status (para o modo Lista clássico)
   const listFilteredTickets = useMemo(() => {
@@ -1128,7 +1180,8 @@ export function TicketsPage() {
     );
   }
 
-  const hasOpenDock = viewMode === 'kanban' && openChatIds.length > 0;
+  const hasOpenDock =
+    (viewMode === 'kanban' || viewMode === 'history') && openChatIds.length > 0;
   const isDockExpanded = hasOpenDock && dockMode !== 'minimized';
 
   return (
@@ -1182,7 +1235,7 @@ export function TicketsPage() {
             </div>
           </div>
 
-          {/* Alternador Kanban | Lista + Atualizar */}
+          {/* Alternador Kanban | Lista | Histórico + Atualizar */}
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
@@ -1214,6 +1267,19 @@ export function TicketsPage() {
               >
                 <List className="h-3.5 w-3.5" />
                 Lista
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('history')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition',
+                  viewMode === 'history'
+                    ? 'bg-white text-brand-700 shadow-sm dark:bg-slate-900 dark:text-brand-400'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                )}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>Histórico de Chamados ({summaryCounts.archived})</span>
               </button>
             </div>
 
@@ -1271,7 +1337,11 @@ export function TicketsPage() {
               }}
               className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
             >
-              Limpar filtros ({baseFilteredTickets.length} de {allTickets.length})
+              Limpar filtros (
+              {viewMode === 'history'
+                ? `${filteredArchivedTickets.length} de ${archivedTickets.length}`
+                : `${baseFilteredTickets.length} de ${activeBoardTickets.length}`}
+              )
             </button>
           )}
 
@@ -1411,225 +1481,205 @@ export function TicketsPage() {
               );
             })}
           </div>
-
-          {/* ================================================================
-              MULTI-CHAT DOCK EXPANDIDO (Drawer Fixo à Direita: 1 ou 2 Chats)
-             ================================================================ */}
-          {isDockExpanded && (
-            <aside
-              aria-label="Painel de atendimento simultâneo"
-              className={cn(
-                'fixed inset-y-0 right-0 z-40 flex flex-col border-l border-slate-200 bg-white shadow-2xl transition-all duration-200 dark:border-slate-800 dark:bg-slate-900',
-                dockMode === 'split' && secondarySplitChatId
-                  ? 'w-full xl:max-w-5xl'
-                  : 'w-full max-w-xl'
-              )}
-            >
-              {/* Barra Superior de Abas dos Chamados Abertos Simultaneamente */}
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/90 px-2.5 pt-2 dark:border-slate-800 dark:bg-slate-950/80">
-                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0">
-                  {openChatIds.map((id) => {
-                    const tabTicket = ticketsById.get(id);
-                    const isActive = id === activeChatId;
-                    const isVisibleInSplit =
-                      dockMode === 'split' && id === secondarySplitChatId;
-                    const unread = tabTicket?.unreadForTechCount ?? 0;
-
-                    return (
-                      <div
-                        key={id}
-                        className={cn(
-                          'group flex max-w-[210px] shrink-0 items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-2 text-xs transition',
-                          isActive
-                            ? 'border-slate-200 bg-white font-bold text-slate-900 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-white'
-                            : isVisibleInSplit
-                              ? 'border-brand-200 bg-brand-50/70 font-semibold text-brand-800 dark:border-brand-900 dark:bg-brand-950/50 dark:text-brand-300'
-                              : 'border-transparent bg-transparent font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800/70'
-                        )}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveChatId(id);
-                            syncUrlTicketId(id);
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          title={
-                            tabTicket
-                              ? `${tabTicket.ticketNumber} · ${tabTicket.deviceHostname} — ${tabTicket.subject}`
-                              : id
-                          }
-                        >
-                          {unread > 0 && (
-                            <span
-                              className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-600"
-                              title={`${unread} não lida(s)`}
-                            />
-                          )}
-                          <span className="truncate font-mono text-[11px]">
-                            {tabTicket
-                              ? `${tabTicket.ticketNumber} · ${tabTicket.deviceHostname}`
-                              : 'Carregando...'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => closeChatTab(id)}
-                          className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-                          aria-label={`Fechar aba ${tabTicket?.ticketNumber ?? id}`}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Controles do Dock: Lado a Lado (2 chats), Minimizar, Fechar Tudo */}
-                <div className="mb-1.5 flex shrink-0 items-center gap-1">
-                  {openChatIds.length >= 2 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDockMode((m) => (m === 'split' ? 'single' : 'split'))
-                      }
-                      className={cn(
-                        'hidden items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition xl:inline-flex',
-                        dockMode === 'split'
-                          ? 'bg-brand-600 text-white'
-                          : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                      )}
-                      title={
-                        dockMode === 'split'
-                          ? 'Voltar para 1 chat por vez'
-                          : 'Visualizar 2 chats lado a lado simultaneamente'
-                      }
-                    >
-                      <Columns2 className="h-3.5 w-3.5" />
-                      <span>{dockMode === 'split' ? '1 Chat' : 'Lado a Lado'}</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setDockMode('minimized')}
-                    className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                    title="Minimizar painel para ver o Kanban em tela cheia"
-                    aria-label="Minimizar painel de chat"
-                  >
-                    <Minimize2 className="h-4 w-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={closeAllChats}
-                    className="rounded-lg p-1.5 text-slate-500 transition hover:bg-red-100 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
-                    title="Fechar todos os chats abertos"
-                    aria-label="Fechar painel de chat"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Conteúdo do Dock: 1 chat ativo ou 2 chats lado a lado */}
-              {dockMode === 'split' && activeChatId && secondarySplitChatId ? (
-                <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 dark:divide-slate-800 xl:grid-cols-2 xl:divide-x xl:divide-y-0">
-                  <TicketChatPane
-                    key={activeChatId}
-                    ticketId={activeChatId}
-                    fallbackTicket={ticketsById.get(activeChatId)}
-                    canRemoteConnect={canRemoteConnect}
-                    canManageTicketStatus={canManageTicketStatus}
-                    compact
-                    onClosePane={() => closeChatTab(activeChatId)}
-                  />
-                  <TicketChatPane
-                    key={secondarySplitChatId}
-                    ticketId={secondarySplitChatId}
-                    fallbackTicket={ticketsById.get(secondarySplitChatId)}
-                    canRemoteConnect={canRemoteConnect}
-                    canManageTicketStatus={canManageTicketStatus}
-                    compact
-                    onClosePane={() => closeChatTab(secondarySplitChatId)}
-                  />
-                </div>
-              ) : activeChatId ? (
-                <TicketChatPane
-                  key={activeChatId}
-                  ticketId={activeChatId}
-                  fallbackTicket={ticketsById.get(activeChatId)}
-                  canRemoteConnect={canRemoteConnect}
-                  canManageTicketStatus={canManageTicketStatus}
-                />
-              ) : null}
-            </aside>
-          )}
-
-          {/* ================================================================
-              MULTI-CHAT DOCK MINIMIZADO (Barra Inferior Flutuante)
-             ================================================================ */}
-          {hasOpenDock && dockMode === 'minimized' && (
-            <div className="fixed bottom-4 right-5 z-40 flex max-w-[calc(100vw-2.5rem)] items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-xl backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
-              <div className="flex items-center gap-1.5 pl-2 pr-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <Headset className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                <span className="hidden sm:inline">Atendimentos ({openChatIds.length})</span>
-              </div>
-
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {openChatIds.map((id) => {
-                  const tabTicket = ticketsById.get(id);
-                  const unread = tabTicket?.unreadForTechCount ?? 0;
-
-                  return (
-                    <div
-                      key={id}
-                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 pl-2.5 pr-1 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveChatId(id);
-                          setDockMode('single');
-                          syncUrlTicketId(id);
-                        }}
-                        className="flex items-center gap-1.5"
-                      >
-                        {unread > 0 && (
-                          <span className="h-2 w-2 animate-pulse rounded-full bg-red-600" />
-                        )}
-                        <span className="font-mono text-[11px] font-semibold">
-                          {tabTicket?.ticketNumber ?? 'Chamado'}
-                        </span>
-                        {tabTicket && (
-                          <span className="hidden max-w-[110px] truncate text-[11px] text-slate-500 dark:text-slate-400 md:inline">
-                            · {tabTicket.deviceHostname}
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => closeChatTab(id)}
-                        className="rounded-md p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700"
-                        aria-label={`Fechar ${tabTicket?.ticketNumber ?? id}`}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
+        </div>
+      ) : viewMode === 'history' ? (
+        /* ====================================================================
+           MODO 3: HISTÓRICO DE CHAMADOS (ARQUIVADOS APÓS 00:00)
+           ==================================================================== */
+        <div className="iw-card flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => setDockMode('single')}
-                className="rounded-xl bg-brand-600 p-1.5 text-white transition hover:bg-brand-700"
-                title="Expandir painel de chat"
-                aria-label="Expandir painel de chat"
+                onClick={() => setViewMode('kanban')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-700 dark:hover:text-brand-300"
               >
-                <Maximize2 className="h-3.5 w-3.5" />
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Voltar ao Quadro de Hoje
               </button>
+
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-slate-400" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Histórico de Chamados
+                </h2>
+                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {filteredArchivedTickets.length}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Chamados resolvidos ou fechados em dias anteriores são arquivados automaticamente às 00:00.
+            </p>
+          </div>
+
+          {archivedTickets.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-8">
+              <EmptyState
+                icon={<History className="h-6 w-6" />}
+                title="Nenhum chamado arquivado ainda"
+                description="Chamados resolvidos ou fechados em dias anteriores aparecerão automaticamente aqui após a virada do dia (00:00)."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('kanban')}
+                    className="iw-btn-secondary"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Voltar ao Quadro de Hoje
+                  </button>
+                }
+              />
+            </div>
+          ) : filteredArchivedTickets.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-8">
+              <EmptyState
+                icon={<Search className="h-6 w-6" />}
+                title="Nenhum chamado encontrado no histórico"
+                description="Ajuste os filtros de busca ou prioridade para localizar outros chamados arquivados."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      setPriorityFilter('all');
+                    }}
+                    className="iw-btn-secondary"
+                  >
+                    Limpar filtros
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="flex-1 overflow-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-slate-800">
+                <thead className="sticky top-0 z-10 bg-slate-50/95 text-[11px] font-semibold uppercase tracking-wider text-slate-500 backdrop-blur dark:bg-slate-900/95 dark:text-slate-400">
+                  <tr>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Protocolo
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Empresa
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Equipamento
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Solicitante
+                    </th>
+                    <th scope="col" className="px-4 py-3">
+                      Assunto
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Status
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Abertura
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3">
+                      Encerramento
+                    </th>
+                    <th scope="col" className="whitespace-nowrap px-4 py-3 text-right">
+                      Ações
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/80 bg-white dark:divide-slate-800/80 dark:bg-slate-900">
+                  {filteredArchivedTickets.map((ticket) => {
+                    const isOpenInDock = openChatIds.includes(ticket.id);
+                    const closedAt =
+                      ticket.closedAtUtc ?? ticket.lastMessageAtUtc ?? ticket.openedAtUtc;
+
+                    return (
+                      <tr
+                        key={ticket.id}
+                        className={cn(
+                          'transition hover:bg-slate-50/90 dark:hover:bg-slate-800/50',
+                          isOpenInDock && 'bg-brand-50/40 dark:bg-brand-950/20'
+                        )}
+                      >
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {ticket.ticketNumber}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                          {ticket.companyName ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Building2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <span className="max-w-[160px] truncate">
+                                {ticket.companyName}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/devices/${ticket.deviceId}`)}
+                            className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-brand-700 hover:underline dark:text-brand-400"
+                            title="Abrir detalhes do equipamento"
+                          >
+                            <Monitor className="h-3.5 w-3.5 shrink-0" />
+                            <span>{ticket.deviceHostname}</span>
+                          </button>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-700 dark:text-slate-200">
+                          <span className="inline-flex items-center gap-1.5">
+                            <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span className="max-w-[150px] truncate">
+                              {ticket.requesterName}
+                            </span>
+                          </span>
+                        </td>
+                        <td className="max-w-[280px] px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100"
+                              title={ticket.subject}
+                            >
+                              {ticket.subject}
+                            </span>
+                            <TicketPriorityBadge
+                              priority={ticket.priority}
+                              className="shrink-0 px-1.5 py-0 text-[10px]"
+                            />
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <TicketStatusBadge
+                            status={ticket.status}
+                            className="px-2 py-0.5 text-[11px]"
+                          />
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatDateTime(ticket.openedAtUtc)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {formatDateTime(closedAt)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openOrFocusChat(ticket.id)}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition',
+                              isOpenInDock
+                                ? 'bg-brand-600 text-white hover:bg-brand-700'
+                                : 'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60'
+                            )}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>Ver Conversa</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -1819,6 +1869,227 @@ export function TicketsPage() {
               />
             )}
           </section>
+        </div>
+      )}
+
+      {/* ====================================================================
+          MULTI-CHAT DOCK EXPANDIDO (Drawer Fixo à Direita: Kanban e Histórico)
+         ==================================================================== */}
+      {isDockExpanded && (
+        <aside
+          aria-label="Painel de atendimento simultâneo"
+          className={cn(
+            'fixed inset-y-0 right-0 z-40 flex flex-col border-l border-slate-200 bg-white shadow-2xl transition-all duration-200 dark:border-slate-800 dark:bg-slate-900',
+            dockMode === 'split' && secondarySplitChatId
+              ? 'w-full xl:max-w-5xl'
+              : 'w-full max-w-xl'
+          )}
+        >
+          {/* Barra Superior de Abas dos Chamados Abertos Simultaneamente */}
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/90 px-2.5 pt-2 dark:border-slate-800 dark:bg-slate-950/80">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0">
+              {openChatIds.map((id) => {
+                const tabTicket = ticketsById.get(id);
+                const isActive = id === activeChatId;
+                const isVisibleInSplit =
+                  dockMode === 'split' && id === secondarySplitChatId;
+                const unread = tabTicket?.unreadForTechCount ?? 0;
+
+                return (
+                  <div
+                    key={id}
+                    className={cn(
+                      'group flex max-w-[210px] shrink-0 items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-2 text-xs transition',
+                      isActive
+                        ? 'border-slate-200 bg-white font-bold text-slate-900 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-white'
+                        : isVisibleInSplit
+                          ? 'border-brand-200 bg-brand-50/70 font-semibold text-brand-800 dark:border-brand-900 dark:bg-brand-950/50 dark:text-brand-300'
+                          : 'border-transparent bg-transparent font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800/70'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveChatId(id);
+                        syncUrlTicketId(id);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      title={
+                        tabTicket
+                          ? `${tabTicket.ticketNumber} · ${tabTicket.deviceHostname} — ${tabTicket.subject}`
+                          : id
+                      }
+                    >
+                      {unread > 0 && (
+                        <span
+                          className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-600"
+                          title={`${unread} não lida(s)`}
+                        />
+                      )}
+                      <span className="truncate font-mono text-[11px]">
+                        {tabTicket
+                          ? `${tabTicket.ticketNumber} · ${tabTicket.deviceHostname}`
+                          : 'Carregando...'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => closeChatTab(id)}
+                      className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                      aria-label={`Fechar aba ${tabTicket?.ticketNumber ?? id}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Controles do Dock: Lado a Lado (2 chats), Minimizar, Fechar Tudo */}
+            <div className="mb-1.5 flex shrink-0 items-center gap-1">
+              {openChatIds.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDockMode((m) => (m === 'split' ? 'single' : 'split'))
+                  }
+                  className={cn(
+                    'hidden items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition xl:inline-flex',
+                    dockMode === 'split'
+                      ? 'bg-brand-600 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  )}
+                  title={
+                    dockMode === 'split'
+                      ? 'Voltar para 1 chat por vez'
+                      : 'Visualizar 2 chats lado a lado simultaneamente'
+                  }
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                  <span>{dockMode === 'split' ? '1 Chat' : 'Lado a Lado'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setDockMode('minimized')}
+                className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                title="Minimizar painel de chat"
+                aria-label="Minimizar painel de chat"
+              >
+                <Minimize2 className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={closeAllChats}
+                className="rounded-lg p-1.5 text-slate-500 transition hover:bg-red-100 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
+                title="Fechar todos os chats abertos"
+                aria-label="Fechar painel de chat"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Conteúdo do Dock: 1 chat ativo ou 2 chats lado a lado */}
+          {dockMode === 'split' && activeChatId && secondarySplitChatId ? (
+            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 dark:divide-slate-800 xl:grid-cols-2 xl:divide-x xl:divide-y-0">
+              <TicketChatPane
+                key={activeChatId}
+                ticketId={activeChatId}
+                fallbackTicket={ticketsById.get(activeChatId)}
+                canRemoteConnect={canRemoteConnect}
+                canManageTicketStatus={canManageTicketStatus}
+                compact
+                onClosePane={() => closeChatTab(activeChatId)}
+              />
+              <TicketChatPane
+                key={secondarySplitChatId}
+                ticketId={secondarySplitChatId}
+                fallbackTicket={ticketsById.get(secondarySplitChatId)}
+                canRemoteConnect={canRemoteConnect}
+                canManageTicketStatus={canManageTicketStatus}
+                compact
+                onClosePane={() => closeChatTab(secondarySplitChatId)}
+              />
+            </div>
+          ) : activeChatId ? (
+            <TicketChatPane
+              key={activeChatId}
+              ticketId={activeChatId}
+              fallbackTicket={ticketsById.get(activeChatId)}
+              canRemoteConnect={canRemoteConnect}
+              canManageTicketStatus={canManageTicketStatus}
+            />
+          ) : null}
+        </aside>
+      )}
+
+      {/* ====================================================================
+          MULTI-CHAT DOCK MINIMIZADO (Barra Inferior Flutuante)
+         ==================================================================== */}
+      {hasOpenDock && dockMode === 'minimized' && (
+        <div className="fixed bottom-4 right-5 z-40 flex max-w-[calc(100vw-2.5rem)] items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-xl backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
+          <div className="flex items-center gap-1.5 pl-2 pr-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <Headset className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+            <span className="hidden sm:inline">Atendimentos ({openChatIds.length})</span>
+          </div>
+
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {openChatIds.map((id) => {
+              const tabTicket = ticketsById.get(id);
+              const unread = tabTicket?.unreadForTechCount ?? 0;
+
+              return (
+                <div
+                  key={id}
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 pl-2.5 pr-1 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveChatId(id);
+                      setDockMode('single');
+                      syncUrlTicketId(id);
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    {unread > 0 && (
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-red-600" />
+                    )}
+                    <span className="font-mono text-[11px] font-semibold">
+                      {tabTicket?.ticketNumber ?? 'Chamado'}
+                    </span>
+                    {tabTicket && (
+                      <span className="hidden max-w-[110px] truncate text-[11px] text-slate-500 dark:text-slate-400 md:inline">
+                        · {tabTicket.deviceHostname}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => closeChatTab(id)}
+                    className="rounded-md p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700"
+                    aria-label={`Fechar ${tabTicket?.ticketNumber ?? id}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setDockMode('single')}
+            className="rounded-xl bg-brand-600 p-1.5 text-white transition hover:bg-brand-700"
+            title="Expandir painel de chat"
+            aria-label="Expandir painel de chat"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

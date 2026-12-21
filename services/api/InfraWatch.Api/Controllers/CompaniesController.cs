@@ -44,6 +44,10 @@ public sealed class CompaniesController(
                 c.ContactPhone,
                 c.IsActive,
                 c.CreatedAtUtc,
+                c.UsbStorageBlocked,
+                c.UsbUnlockDurationMinutes,
+                HasUsbPassword = !string.IsNullOrEmpty(c.UsbUnlockPasswordHash),
+                c.UsbPolicyUpdatedAtUtc,
                 SitesCount = c.Sites.Count,
                 DepartmentsCount = c.Departments.Count,
                 DevicesCount = db.Devices.Count(d => d.CompanyId == c.Id)
@@ -288,4 +292,64 @@ public sealed class CompaniesController(
         await db.SaveChangesAsync(ct);
         return NoContent();
     }
+
+    [HttpPut("{id:guid}/usb-policy")]
+    [RequirePermission(Security.Permissions.CompaniesManage)]
+    public async Task<IActionResult> UpdateUsbPolicy(Guid id, [FromBody] UpdateUsbPolicyRequest request, CancellationToken ct)
+    {
+        if (!tenantContext.IsCompanyAllowed(id))
+            return Forbid();
+
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == id, ct)
+            ?? throw new DomainException("COMPANY_NOT_FOUND", "Empresa não encontrada.", StatusCodes.Status404NotFound);
+
+        if (request.ClearPassword == true)
+        {
+            company.UsbUnlockPasswordHash = null;
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Password))
+        {
+            company.UsbUnlockPasswordHash = UsbPasswordHasher.HashUsbPassword(request.Password);
+        }
+
+        company.UsbStorageBlocked = request.UsbStorageBlocked;
+        if (request.UsbUnlockDurationMinutes.HasValue)
+        {
+            company.UsbUnlockDurationMinutes = Math.Clamp(request.UsbUnlockDurationMinutes.Value, 5, 480);
+        }
+        company.UsbPolicyUpdatedAtUtc = DateTimeOffset.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+
+        await auditService.RecordAsync(
+            "COMPANY_USB_POLICY_UPDATED",
+            nameof(Company),
+            company.Id.ToString(),
+            new
+            {
+                company.Name,
+                company.UsbStorageBlocked,
+                company.UsbUnlockDurationMinutes,
+                HasUsbPassword = !string.IsNullOrEmpty(company.UsbUnlockPasswordHash),
+                PasswordChanged = !string.IsNullOrWhiteSpace(request.Password),
+                PasswordCleared = request.ClearPassword == true
+            },
+            company.TenantId,
+            ct);
+
+        return Ok(new
+        {
+            company.Id,
+            company.UsbStorageBlocked,
+            company.UsbUnlockDurationMinutes,
+            HasUsbPassword = !string.IsNullOrEmpty(company.UsbUnlockPasswordHash),
+            company.UsbPolicyUpdatedAtUtc
+        });
+    }
 }
+
+public sealed record UpdateUsbPolicyRequest(
+    bool UsbStorageBlocked,
+    int? UsbUnlockDurationMinutes,
+    string? Password,
+    bool? ClearPassword);

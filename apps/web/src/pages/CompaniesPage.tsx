@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,12 +10,21 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  FileBarChart2,
+  FileText,
+  Globe,
   KeyRound,
   Layers,
   Loader2,
+  Lock,
   MapPin,
+  Network,
   Plus,
+  Printer,
+  RefreshCw,
   Terminal,
+  Unlock,
+  Usb,
 } from 'lucide-react';
 import { api, ApiError, getApiBaseUrl } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -32,6 +42,71 @@ const companySchema = z.object({
 
 type CompanyFormValues = z.infer<typeof companySchema>;
 
+interface SiteBlockPolicy {
+  companyId?: string;
+  enabled?: boolean;
+  isEnabled?: boolean;
+  domains?: string[];
+  blockedDomains?: string[];
+  updatedAtUtc?: string;
+}
+
+interface NetworkDiscoveryItem {
+  id?: string;
+  ipAddress?: string;
+  ip?: string;
+  hostname?: string;
+  deviceType?: string;
+  type?: string;
+  openPorts?: string | number[];
+  macAddress?: string;
+  mac?: string;
+  isOnline?: boolean;
+  status?: string;
+  lastSeenAtUtc?: string;
+}
+
+interface ExecutiveReportResponse {
+  company?: {
+    id?: string;
+    name?: string;
+    legalName?: string;
+    taxId?: string;
+  };
+  summary?: {
+    totalDevices?: number;
+    onlineDevices?: number;
+    offlineDevices?: number;
+    averageHealthScore?: number;
+    complianceRate?: number;
+    compliancePercent?: number;
+    alertsLast30Days?: number;
+    ticketsLast30Days?: number;
+    disksAtRiskCount?: number;
+  };
+  disksAtRisk?: Array<{
+    deviceId?: string;
+    hostname?: string;
+    drive?: string;
+    model?: string;
+    status?: string;
+    healthScore?: number;
+    freePercent?: number;
+  }>;
+  devices?: Array<{
+    id?: string;
+    hostname?: string;
+    operatingSystem?: string;
+    ipAddress?: string;
+    isOnline?: boolean;
+    healthScore?: number;
+    lastSeenAtUtc?: string;
+    siteName?: string;
+    departmentName?: string;
+    userName?: string;
+  }>;
+}
+
 interface CompanyCardProps {
   company: Company;
   expanded: boolean;
@@ -39,6 +114,10 @@ interface CompanyCardProps {
   onOpenTokenModal: (company: Company, defaultSiteId?: string) => void;
   onOpenNewSiteModal: (company: Company) => void;
   onOpenNewSectorModal: (company: Company, site: Site) => void;
+  onOpenUsbModal: (company: Company) => void;
+  onOpenSiteBlockModal: (company: Company) => void;
+  onOpenNetworkDiscoveryModal: (company: Company) => void;
+  onOpenExecutiveReportModal: (company: Company) => void;
 }
 
 function CompanyCard({
@@ -48,7 +127,12 @@ function CompanyCard({
   onOpenTokenModal,
   onOpenNewSiteModal,
   onOpenNewSectorModal,
+  onOpenUsbModal,
+  onOpenSiteBlockModal,
+  onOpenNetworkDiscoveryModal,
+  onOpenExecutiveReportModal,
 }: CompanyCardProps) {
+  const navigate = useNavigate();
   const sitesQuery = useQuery({
     queryKey: ['company-sites', company.id],
     queryFn: async () => {
@@ -115,15 +199,36 @@ function CompanyCard({
               )}
             </div>
           </div>
-          <span
-            className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-              company.isActive
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-            }`}
-          >
-            {company.isActive ? 'Ativa' : 'Inativa'}
-          </span>
+          <div className="flex shrink-0 flex-col items-end gap-1.5">
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                company.isActive
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              {company.isActive ? 'Ativa' : 'Inativa'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                company.usbStorageBlocked
+                  ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900/60'
+                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+              }`}
+              title={
+                company.usbStorageBlocked
+                  ? 'Pendrives e armazenamento removível bloqueados nesta empresa'
+                  : 'Pendrives e armazenamento removível liberados nesta empresa'
+              }
+            >
+              {company.usbStorageBlocked ? (
+                <Lock className="h-3 w-3" />
+              ) : (
+                <Unlock className="h-3 w-3" />
+              )}
+              {company.usbStorageBlocked ? 'USB Bloqueado' : 'USB Liberado'}
+            </span>
+          </div>
         </div>
 
         <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs dark:border-slate-800 sm:grid-cols-4">
@@ -186,6 +291,50 @@ function CompanyCard({
             ) : (
               <ChevronDown className="h-3.5 w-3.5" />
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenUsbModal(company)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              company.usbStorageBlocked
+                ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Usb className="h-3.5 w-3.5" />
+            Bloqueio USB
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenSiteBlockModal(company)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            Bloqueio de Sites
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenNetworkDiscoveryModal(company)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Network className="h-3.5 w-3.5" />
+            Descoberta de Rede
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenExecutiveReportModal(company)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Relatório Executivo
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/reports?companyId=${company.id}`)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <FileBarChart2 className="h-3.5 w-3.5" />
+            Relatórios
           </button>
           <button
             type="button"
@@ -397,6 +546,28 @@ export function CompaniesPage() {
   const [sectorForm, setSectorForm] = useState({ name: '', costCenter: '' });
   const [sectorError, setSectorError] = useState<string | null>(null);
 
+  // Modal Política USB (Bloqueio de Pendrive)
+  const [usbModalCompany, setUsbModalCompany] = useState<Company | null>(null);
+  const [usbBlocked, setUsbBlocked] = useState(false);
+  const [usbPassword, setUsbPassword] = useState('');
+  const [usbUnlockDurationMinutes, setUsbUnlockDurationMinutes] = useState(30);
+  const [usbError, setUsbError] = useState<string | null>(null);
+
+  // Modal Bloqueio de Sites
+  const [siteBlockModalCompany, setSiteBlockModalCompany] = useState<Company | null>(null);
+  const [siteBlockEnabled, setSiteBlockEnabled] = useState(false);
+  const [siteBlockDomainsText, setSiteBlockDomainsText] = useState('');
+  const [siteBlockError, setSiteBlockError] = useState<string | null>(null);
+  const [siteBlockSuccess, setSiteBlockSuccess] = useState<string | null>(null);
+
+  // Modal Descoberta de Rede
+  const [networkModalCompany, setNetworkModalCompany] = useState<Company | null>(null);
+  const [networkScanMessage, setNetworkScanMessage] = useState<string | null>(null);
+  const [networkScanError, setNetworkScanError] = useState<string | null>(null);
+
+  // Modal Relatório Executivo
+  const [reportModalCompany, setReportModalCompany] = useState<Company | null>(null);
+
   const companiesQuery = useQuery({
     queryKey: ['companies'],
     queryFn: async () => {
@@ -414,6 +585,45 @@ export function CompaniesPage() {
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: Boolean(tokenModalCompany?.id),
+  });
+
+  const siteBlockQuery = useQuery({
+    queryKey: ['rmm-site-block', siteBlockModalCompany?.id],
+    queryFn: async () => {
+      const res = await api.get<SiteBlockPolicy>(
+        `/api/v1/rmm/site-block/${siteBlockModalCompany!.id}`
+      );
+      const enabled = Boolean(res?.enabled ?? res?.isEnabled);
+      const domains = res?.domains ?? res?.blockedDomains ?? [];
+      setSiteBlockEnabled(enabled);
+      setSiteBlockDomainsText(Array.isArray(domains) ? domains.join('\n') : '');
+      return res;
+    },
+    enabled: Boolean(siteBlockModalCompany?.id),
+    staleTime: 0,
+  });
+
+  const networkDiscoveryQuery = useQuery({
+    queryKey: ['rmm-network-discovery', networkModalCompany?.id],
+    queryFn: async () => {
+      const res = await api.get<NetworkDiscoveryItem[] | { items: NetworkDiscoveryItem[] }>(
+        `/api/v1/rmm/network-discovery?companyId=${networkModalCompany!.id}`
+      );
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    enabled: Boolean(networkModalCompany?.id),
+    staleTime: 0,
+  });
+
+  const executiveReportQuery = useQuery({
+    queryKey: ['rmm-executive-report', reportModalCompany?.id],
+    queryFn: async () => {
+      return api.get<ExecutiveReportResponse>(
+        `/api/v1/rmm/executive-report/${reportModalCompany!.id}`
+      );
+    },
+    enabled: Boolean(reportModalCompany?.id),
+    staleTime: 0,
   });
 
   const form = useForm<CompanyFormValues>({
@@ -482,6 +692,70 @@ export function CompaniesPage() {
     },
   });
 
+  const updateUsbPolicyMutation = useMutation({
+    mutationFn: (companyId: string) =>
+      api.put(`/api/v1/companies/${companyId}/usb-policy`, {
+        usbStorageBlocked: usbBlocked,
+        usbUnlockDurationMinutes,
+        ...(usbPassword.trim() ? { password: usbPassword.trim() } : {}),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['companies'] });
+      setUsbModalCompany(null);
+      setUsbPassword('');
+      setUsbError(null);
+    },
+    onError: (err) => {
+      setUsbError(err instanceof ApiError ? err.message : 'Erro ao salvar política de bloqueio USB.');
+    },
+  });
+
+  const updateSiteBlockMutation = useMutation({
+    mutationFn: (companyId: string) => {
+      const domains = siteBlockDomainsText
+        .split('\n')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean);
+      return api.put(`/api/v1/rmm/site-block/${companyId}`, {
+        enabled: siteBlockEnabled,
+        domains,
+      });
+    },
+    onSuccess: () => {
+      setSiteBlockError(null);
+      setSiteBlockSuccess('Política de bloqueio de sites salva e enviada para todos os PCs da empresa.');
+      void queryClient.invalidateQueries({ queryKey: ['rmm-site-block', siteBlockModalCompany?.id] });
+    },
+    onError: (err) => {
+      setSiteBlockSuccess(null);
+      setSiteBlockError(
+        err instanceof ApiError ? err.message : 'Erro ao salvar política de bloqueio de sites.'
+      );
+    },
+  });
+
+  const triggerNetworkScanMutation = useMutation({
+    mutationFn: (companyId: string) =>
+      api.post('/api/v1/rmm/commands', {
+        companyId,
+        commandType: 'NetworkDiscovery',
+        payload: '',
+      }),
+    onSuccess: () => {
+      setNetworkScanError(null);
+      setNetworkScanMessage('Comando de descoberta de rede enfileirado para execução local.');
+      void queryClient.invalidateQueries({
+        queryKey: ['rmm-network-discovery', networkModalCompany?.id],
+      });
+    },
+    onError: (err) => {
+      setNetworkScanMessage(null);
+      setNetworkScanError(
+        err instanceof ApiError ? err.message : 'Erro ao iniciar varredura de rede local.'
+      );
+    },
+  });
+
   const generateTokenMutation = useMutation({
     mutationFn: (companyId: string) =>
       api.post<EnrollmentTokenResponse>(`/api/v1/companies/${companyId}/enrollment-tokens`, {
@@ -531,6 +805,32 @@ export function CompaniesPage() {
     setSectorModalTarget({ company, site });
     setSectorForm({ name: '', costCenter: '' });
     setSectorError(null);
+  };
+
+  const openUsbModal = (company: Company) => {
+    setUsbModalCompany(company);
+    setUsbBlocked(Boolean(company.usbStorageBlocked));
+    setUsbUnlockDurationMinutes(company.usbUnlockDurationMinutes || 30);
+    setUsbPassword('');
+    setUsbError(null);
+  };
+
+  const openSiteBlockModal = (company: Company) => {
+    setSiteBlockModalCompany(company);
+    setSiteBlockEnabled(false);
+    setSiteBlockDomainsText('');
+    setSiteBlockError(null);
+    setSiteBlockSuccess(null);
+  };
+
+  const openNetworkDiscoveryModal = (company: Company) => {
+    setNetworkModalCompany(company);
+    setNetworkScanMessage(null);
+    setNetworkScanError(null);
+  };
+
+  const openExecutiveReportModal = (company: Company) => {
+    setReportModalCompany(company);
   };
 
   const serverUrl = getApiBaseUrl() || window.location.origin;
@@ -587,6 +887,10 @@ export function CompaniesPage() {
               onOpenTokenModal={openTokenModal}
               onOpenNewSiteModal={openNewSiteModal}
               onOpenNewSectorModal={openNewSectorModal}
+              onOpenUsbModal={openUsbModal}
+              onOpenSiteBlockModal={openSiteBlockModal}
+              onOpenNetworkDiscoveryModal={openNetworkDiscoveryModal}
+              onOpenExecutiveReportModal={openExecutiveReportModal}
             />
           ))}
         </div>
@@ -777,6 +1081,124 @@ export function CompaniesPage() {
         </form>
       </Modal>
 
+      {/* Modal Política de Bloqueio USB */}
+      <Modal
+        open={Boolean(usbModalCompany)}
+        onClose={() => {
+          setUsbModalCompany(null);
+          setUsbPassword('');
+          setUsbError(null);
+        }}
+        title="Bloqueio de Pendrive (USB Storage)"
+        subtitle={usbModalCompany ? `Empresa: ${usbModalCompany.name}` : undefined}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (usbModalCompany) updateUsbPolicyMutation.mutate(usbModalCompany.id);
+          }}
+          className="space-y-4"
+        >
+          {usbError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              {usbError}
+            </div>
+          )}
+
+          <label
+            className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${
+              usbBlocked
+                ? 'border-amber-300 bg-amber-50/70 dark:border-amber-800/80 dark:bg-amber-950/30'
+                : 'border-slate-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-800/40'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={usbBlocked}
+              onChange={(e) => setUsbBlocked(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+            />
+            <div className="text-xs">
+              <p className="font-semibold text-slate-900 dark:text-white">
+                Bloquear pendrives e armazenamento removível em todos os computadores desta empresa
+              </p>
+              <p className="mt-1 text-slate-600 dark:text-slate-400">
+                Status atual:{' '}
+                <strong className={usbBlocked ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}>
+                  {usbBlocked ? 'Bloqueado' : 'Não bloqueado'}
+                </strong>
+              </p>
+            </div>
+          </label>
+
+          <div>
+            <label className="iw-label">Senha de liberação da empresa</label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              className="iw-input"
+              placeholder={
+                usbModalCompany?.hasUsbPassword
+                  ? '•••••••• (deixe em branco para manter a atual)'
+                  : 'Digite uma senha para liberar pendrives'
+              }
+              value={usbPassword}
+              onChange={(e) => setUsbPassword(e.target.value)}
+            />
+            {usbModalCompany?.hasUsbPassword ? (
+              <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                Senha configurada — digite apenas se quiser alterar
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Defina uma senha para permitir a liberação temporária na estação.
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="iw-label">Tempo de liberação temporária</label>
+            <select
+              className="iw-input"
+              value={usbUnlockDurationMinutes}
+              onChange={(e) => setUsbUnlockDurationMinutes(Number(e.target.value))}
+            >
+              <option value={15}>15 minutos</option>
+              <option value={30}>30 minutos</option>
+              <option value={60}>60 minutos</option>
+              <option value={120}>120 minutos</option>
+              <option value={240}>240 minutos</option>
+            </select>
+          </div>
+
+          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+            Mouse, teclado, webcam e impressoras continuam funcionando normalmente. Para liberar um pendrive, o técnico/usuário clica no ícone do InfraWatch na bandeja → Liberar Pendrive (Senha).
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setUsbModalCompany(null);
+                setUsbPassword('');
+                setUsbError(null);
+              }}
+              className="iw-btn-secondary"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={updateUsbPolicyMutation.isPending}
+              className="iw-btn-primary"
+            >
+              <Usb className="h-4 w-4" />
+              {updateUsbPolicyMutation.isPending ? 'Salvando...' : 'Salvar Política USB'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Modal Token Temporário de Cadastramento */}
       <Modal
         open={Boolean(tokenModalCompany)}
@@ -931,6 +1353,460 @@ export function CompaniesPage() {
               </button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Modal Bloqueio de Sites */}
+      <Modal
+        open={Boolean(siteBlockModalCompany)}
+        onClose={() => {
+          setSiteBlockModalCompany(null);
+          setSiteBlockError(null);
+          setSiteBlockSuccess(null);
+        }}
+        title="Bloqueio de Sites"
+        subtitle={siteBlockModalCompany ? `Empresa: ${siteBlockModalCompany.name}` : undefined}
+      >
+        {siteBlockQuery.isLoading ? (
+          <div className="flex items-center gap-2 py-8 text-xs text-slate-500 dark:text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin text-brand-600" />
+            Carregando política de bloqueio de sites...
+          </div>
+        ) : siteBlockQuery.isError ? (
+          <div className="space-y-3 py-2">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              Não foi possível carregar a política de bloqueio de sites.
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void siteBlockQuery.refetch()}
+                className="iw-btn-secondary text-xs"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (siteBlockModalCompany) updateSiteBlockMutation.mutate(siteBlockModalCompany.id);
+            }}
+            className="space-y-4"
+          >
+            {siteBlockError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                {siteBlockError}
+              </div>
+            )}
+            {siteBlockSuccess && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
+                {siteBlockSuccess}
+              </div>
+            )}
+
+            <label
+              className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-4 transition ${
+                siteBlockEnabled
+                  ? 'border-brand-300 bg-brand-50/60 dark:border-brand-800/80 dark:bg-brand-950/30'
+                  : 'border-slate-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-800/40'
+              }`}
+            >
+              <div className="text-xs">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Ativar bloqueio de sites nesta empresa
+                </p>
+                <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                  Aplica o bloqueio via arquivo hosts em todos os PCs gerenciados da empresa.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={siteBlockEnabled}
+                onChange={(e) => setSiteBlockEnabled(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+              />
+            </label>
+
+            <div>
+              <label className="iw-label">Domínios bloqueados (um por linha)</label>
+              <textarea
+                rows={7}
+                className="iw-input font-mono text-xs"
+                placeholder={'facebook.com\ninstagram.com\ntiktok.com'}
+                value={siteBlockDomainsText}
+                onChange={(e) => setSiteBlockDomainsText(e.target.value)}
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Informe apenas o domínio (ex.: <code>facebook.com</code>). Linhas vazias serão ignoradas.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSiteBlockModalCompany(null);
+                  setSiteBlockError(null);
+                  setSiteBlockSuccess(null);
+                }}
+                className="iw-btn-secondary"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={updateSiteBlockMutation.isPending}
+                className="iw-btn-primary"
+              >
+                <Globe className="h-4 w-4" />
+                {updateSiteBlockMutation.isPending
+                  ? 'Salvando...'
+                  : 'Salvar e Aplicar em Todos os PCs'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Modal Descoberta de Rede */}
+      <Modal
+        open={Boolean(networkModalCompany)}
+        onClose={() => {
+          setNetworkModalCompany(null);
+          setNetworkScanMessage(null);
+          setNetworkScanError(null);
+        }}
+        size="xl"
+        title="Descoberta de Rede Local"
+        subtitle={
+          networkModalCompany
+            ? `Dispositivos identificados na rede de ${networkModalCompany.name}`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Visualize ativos descobertos na LAN (IP, Hostname, Tipo, Portas Abertas, MAC e Status).
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void networkDiscoveryQuery.refetch()}
+                disabled={networkDiscoveryQuery.isFetching}
+                className="iw-btn-secondary px-3 py-1.5 text-xs"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${networkDiscoveryQuery.isFetching ? 'animate-spin' : ''}`}
+                />
+                Atualizar
+              </button>
+              <button
+                type="button"
+                disabled={triggerNetworkScanMutation.isPending || !networkModalCompany}
+                onClick={() =>
+                  networkModalCompany && triggerNetworkScanMutation.mutate(networkModalCompany.id)
+                }
+                className="iw-btn-primary px-3 py-1.5 text-xs"
+              >
+                <Network className="h-3.5 w-3.5" />
+                {triggerNetworkScanMutation.isPending ? 'Enfileirando...' : 'Escanear Rede Local'}
+              </button>
+            </div>
+          </div>
+
+          {networkScanError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              {networkScanError}
+            </div>
+          )}
+          {networkScanMessage && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
+              {networkScanMessage}
+            </div>
+          )}
+
+          {networkDiscoveryQuery.isLoading ? (
+            <div className="flex items-center gap-2 py-8 text-xs text-slate-500 dark:text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-brand-600" />
+              Carregando ativos descobertos...
+            </div>
+          ) : networkDiscoveryQuery.isError ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              Não foi possível carregar os resultados da descoberta de rede.
+            </div>
+          ) : (networkDiscoveryQuery.data ?? []).length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
+              Nenhum ativo descoberto ainda. Clique em <strong>Escanear Rede Local</strong> para iniciar a varredura.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">
+                  <tr>
+                    <th className="px-3 py-2.5">IP</th>
+                    <th className="px-3 py-2.5">Hostname</th>
+                    <th className="px-3 py-2.5">Tipo</th>
+                    <th className="px-3 py-2.5">Portas Abertas</th>
+                    <th className="px-3 py-2.5">MAC</th>
+                    <th className="px-3 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(networkDiscoveryQuery.data ?? []).map((item, idx) => {
+                    const ip = item.ipAddress || item.ip || '—';
+                    const type = item.deviceType || item.type || '—';
+                    const mac = item.macAddress || item.mac || '—';
+                    const ports = Array.isArray(item.openPorts)
+                      ? item.openPorts.join(', ')
+                      : item.openPorts || '—';
+                    const isOnline =
+                      typeof item.isOnline === 'boolean'
+                        ? item.isOnline
+                        : String(item.status || '').toLowerCase() === 'online';
+                    return (
+                      <tr key={item.id || `${ip}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="px-3 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100">
+                          {ip}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                          {item.hostname || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{type}</td>
+                        <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-400">
+                          {ports}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-400">
+                          {mac}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              isOnline
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {isOnline ? 'Online' : 'Offline'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={() => setNetworkModalCompany(null)}
+              className="iw-btn-secondary"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal Relatório Executivo */}
+      <Modal
+        open={Boolean(reportModalCompany)}
+        onClose={() => setReportModalCompany(null)}
+        size="xl"
+        title="Relatório Executivo"
+        subtitle={
+          reportModalCompany
+            ? `Visão executiva de parque e conformidade — ${reportModalCompany.name}`
+            : undefined
+        }
+      >
+        {executiveReportQuery.isLoading ? (
+          <div className="flex items-center gap-2 py-8 text-xs text-slate-500 dark:text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin text-brand-600" />
+            Gerando relatório executivo...
+          </div>
+        ) : executiveReportQuery.isError ? (
+          <div className="space-y-3 py-2">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+              Não foi possível carregar o relatório executivo desta empresa.
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void executiveReportQuery.refetch()}
+                className="iw-btn-secondary text-xs"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          </div>
+        ) : (
+          (() => {
+            const report = executiveReportQuery.data;
+            const summary = report?.summary;
+            const devices = report?.devices ?? [];
+            const disksAtRisk = report?.disksAtRisk ?? [];
+            const totalDevices = summary?.totalDevices ?? devices.length;
+            const onlineDevices =
+              summary?.onlineDevices ?? devices.filter((d) => d.isOnline).length;
+            const offlineDevices =
+              summary?.offlineDevices ?? Math.max(0, totalDevices - onlineDevices);
+            const avgHealth = summary?.averageHealthScore;
+            const compliance = summary?.complianceRate ?? summary?.compliancePercent;
+            const alerts30d = summary?.alertsLast30Days ?? 0;
+            const tickets30d = summary?.ticketsLast30Days ?? 0;
+            const disksRiskCount = summary?.disksAtRiskCount ?? disksAtRisk.length;
+
+            return (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {report?.company?.name || reportModalCompany?.name}
+                    </p>
+                    {report?.company?.taxId && (
+                      <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                        CNPJ: {report.company.taxId}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="iw-btn-primary px-3 py-1.5 text-xs print:hidden"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Imprimir / Salvar PDF
+                  </button>
+                </div>
+
+                {/* KPIs Executivos */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Equipamentos</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      {totalDevices}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Online/Offline</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      <span className="text-emerald-600 dark:text-emerald-400">{onlineDevices}</span>
+                      <span className="text-slate-400"> / </span>
+                      <span className="text-slate-500 dark:text-slate-400">{offlineDevices}</span>
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Saúde Média</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      {typeof avgHealth === 'number' ? `${Math.round(avgHealth)}%` : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Conformidade</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      {typeof compliance === 'number' ? `${Math.round(compliance)}%` : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Alertas 30d</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {alerts30d}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Chamados 30d</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-brand-600 dark:text-brand-400">
+                      {tickets30d}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Discos em Risco</p>
+                    <p
+                      className={`mt-1 text-lg font-bold tabular-nums ${
+                        disksRiskCount > 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {disksRiskCount}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Tabela de Máquinas */}
+                <div>
+                  <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Máquinas ({devices.length})
+                  </h4>
+                  {devices.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
+                      Nenhum equipamento encontrado para esta empresa.
+                    </div>
+                  ) : (
+                    <div className="max-h-72 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                          <tr>
+                            <th className="px-3 py-2">Hostname</th>
+                            <th className="px-3 py-2">Sistema</th>
+                            <th className="px-3 py-2">IP</th>
+                            <th className="px-3 py-2">Saúde</th>
+                            <th className="px-3 py-2">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {devices.map((dev, idx) => (
+                            <tr key={dev.id || `${dev.hostname}-${idx}`}>
+                              <td className="px-3 py-2 font-medium text-slate-900 dark:text-white">
+                                {dev.hostname || '—'}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 dark:text-slate-400">
+                                {dev.operatingSystem || '—'}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">
+                                {dev.ipAddress || '—'}
+                              </td>
+                              <td className="px-3 py-2 tabular-nums text-slate-700 dark:text-slate-300">
+                                {typeof dev.healthScore === 'number'
+                                  ? `${Math.round(dev.healthScore)}%`
+                                  : '—'}
+                              </td>
+                              <td className="px-3 py-2">
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                    dev.isOnline
+                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {dev.isOnline ? 'Online' : 'Offline'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end pt-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setReportModalCompany(null)}
+                    className="iw-btn-secondary"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            );
+          })()
         )}
       </Modal>
     </div>

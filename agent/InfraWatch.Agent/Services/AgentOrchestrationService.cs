@@ -1,14 +1,20 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Json;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using InfraWatch.Agent.Collectors.Security;
 using InfraWatch.Agent.Core.Abstractions;
 using InfraWatch.Agent.Core.Configuration;
 using InfraWatch.Agent.Core.Models;
+using InfraWatch.Agent.Core.Rmm;
+using InfraWatch.Agent.Core.Security;
 using InfraWatch.Agent.Transport.Update;
 using InfraWatch.Contracts.Agent;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Processes;
+using InfraWatch.Contracts.Rmm;
 using InfraWatch.Contracts.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -38,6 +44,7 @@ public sealed class AgentOrchestrationService
     private readonly IServerRoleCollector _serverRoleCollector;
     private readonly IEnumerable<IBackupAdapter> _backupAdapters;
     private readonly IDiskHealthCollector _diskHealthCollector;
+    private readonly IProcessCollector _processCollector;
     private readonly IAgentStorage _storage;
     private readonly ICredentialStore _credentialStore;
     private readonly IAgentTransport _transport;
@@ -53,6 +60,10 @@ public sealed class AgentOrchestrationService
     private int _consecutiveSyncFailures;
     private double? _lastCpuPercent;
     private double? _lastMemoryPercent;
+    private bool _usbStorageBlocked;
+    private int _usbUnlockDurationMinutes = 30;
+    private bool _hasUsbPassword;
+    private DateTimeOffset? _usbUnlockedUntilUtc;
 
     public AgentOrchestrationService(
         IEnumerable<ISensorProvider> sensorProviders,
@@ -63,6 +74,7 @@ public sealed class AgentOrchestrationService
         IServerRoleCollector serverRoleCollector,
         IEnumerable<IBackupAdapter> backupAdapters,
         IDiskHealthCollector diskHealthCollector,
+        IProcessCollector processCollector,
         IAgentStorage storage,
         ICredentialStore credentialStore,
         IAgentTransport transport,
@@ -79,6 +91,7 @@ public sealed class AgentOrchestrationService
         _serverRoleCollector = serverRoleCollector;
         _backupAdapters = backupAdapters;
         _diskHealthCollector = diskHealthCollector;
+        _processCollector = processCollector;
         _storage = storage;
         _credentialStore = credentialStore;
         _transport = transport;
@@ -396,6 +409,26 @@ public sealed class AgentOrchestrationService
         }
     }
 
+    public async Task CollectAndEnqueueProcessesAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var batch = await _processCollector.CollectProcessesAsync(cancellationToken);
+            if (batch.Processes.Count == 0)
+            {
+                return;
+            }
+
+            var json = JsonSerializer.Serialize(batch, JsonOptions);
+            await _storage.EnqueueAsync(QueueItemKind.Processes, batch.BatchId, json, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Coleta de processos falhou: {ex.Message}");
+            _logger.LogWarning(ex, "Falha ao coletar processos em execução.");
+        }
+    }
+
     public async Task<int> FlushOfflineQueueAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
     {
         var delivered = 0;
@@ -445,6 +478,14 @@ public sealed class AgentOrchestrationService
                         if (diskHealth is not null)
                         {
                             await _transport.SendDiskHealthAsync(diskHealth, identity, cancellationToken);
+                        }
+                        break;
+
+                    case QueueItemKind.Processes:
+                        var processes = JsonSerializer.Deserialize<ProcessSnapshotBatchRequest>(item.PayloadJson, JsonOptions);
+                        if (processes is not null)
+                        {
+                            await _transport.SendProcessesAsync(processes, identity, cancellationToken);
                         }
                         break;
                 }
@@ -531,6 +572,7 @@ public sealed class AgentOrchestrationService
         await CollectAndEnqueueSensorsAsync(identity, filter: null, cancellationToken);
         await CollectAndEnqueueInventoryAsync(identity, "RunOnce", includeSoftware: true, cancellationToken);
         await CollectAndEnqueueDiskHealthAsync(identity, cancellationToken);
+        await CollectAndEnqueueProcessesAsync(identity, cancellationToken);
         await CollectAndEnqueueEventsAsync(identity, cancellationToken);
         await SendHeartbeatAsync(identity, cancellationToken);
         var delivered = await FlushOfflineQueueAsync(identity, cancellationToken);
@@ -679,6 +721,31 @@ public sealed class AgentOrchestrationService
         if (config.Intervals.ConfigSyncMinutes > 0) _options.ConfigSyncIntervalMinutes = config.Intervals.ConfigSyncMinutes;
         if (config.Intervals.DiagnosticsMinutes > 0) _options.DiagnosticsIntervalMinutes = config.Intervals.DiagnosticsMinutes;
         if (config.MaxBatchSize > 0) _options.MaxBatchSize = config.MaxBatchSize;
+
+        _usbStorageBlocked = config.UsbStorageBlocked;
+        if (config.UsbUnlockDurationMinutes > 0) _usbUnlockDurationMinutes = config.UsbUnlockDurationMinutes;
+        _hasUsbPassword = config.HasUsbPassword;
+
+        EnforceUsbStoragePolicy();
+    }
+
+    public void EnforceUsbStoragePolicy()
+    {
+        if (_usbUnlockedUntilUtc.HasValue && DateTimeOffset.UtcNow < _usbUnlockedUntilUtc.Value)
+        {
+            return;
+        }
+
+        if (_usbUnlockedUntilUtc.HasValue && DateTimeOffset.UtcNow >= _usbUnlockedUntilUtc.Value)
+        {
+            _usbUnlockedUntilUtc = null;
+        }
+
+        var (success, error) = UsbStoragePolicyManager.ApplyUsbStoragePolicy(_usbStorageBlocked);
+        if (!success)
+        {
+            _logger.LogWarning("Falha ao aplicar política USB Storage (blocked={Blocked}): {Error}", _usbStorageBlocked, error);
+        }
     }
 
     private void UpdateHeartbeatSnapshotFromReadings(SensorCollectionResult result)
@@ -721,4 +788,121 @@ public sealed class AgentOrchestrationService
     }
 
     private sealed record BootstrapPayload(string? ServerUrl, string? EnrollmentToken);
+
+    private static readonly HttpClient RmmHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
+
+    public async Task PollAndExecuteRmmCommandsAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var baseUrl = (identity.ServerUrl ?? _options.ServerUrl ?? string.Empty).TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(identity.Credential))
+            {
+                return;
+            }
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/agents/commands/pending");
+            req.Headers.Add("X-Agent-Id", identity.DeviceId.ToString());
+            req.Headers.Add("X-Agent-Credential", identity.Credential);
+
+            using var resp = await RmmHttpClient.SendAsync(req, cancellationToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return;
+            }
+
+            var commands = await resp.Content.ReadFromJsonAsync<List<RemoteCommandDispatchDto>>(JsonOptions, cancellationToken);
+            if (commands is null || commands.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var cmd in commands)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    _logger.LogInformation("Executando comando RMM {CommandId} ({CommandType}).", cmd.CommandId, cmd.CommandType);
+                    var result = await RmmCommandExecutor.ExecuteAsync(
+                        cmd,
+                        cancellationToken,
+                        agentId: identity.DeviceId.ToString(),
+                        agentCredential: identity.Credential);
+
+                    using var postReq = new HttpRequestMessage(
+                        HttpMethod.Post,
+                        $"{baseUrl}/api/v1/agents/commands/{cmd.CommandId}/result")
+                    {
+                        Content = JsonContent.Create(result, options: JsonOptions)
+                    };
+                    postReq.Headers.Add("X-Agent-Id", identity.DeviceId.ToString());
+                    postReq.Headers.Add("X-Agent-Credential", identity.Credential);
+
+                    using var postResp = await RmmHttpClient.SendAsync(postReq, cancellationToken);
+                    if (!postResp.IsSuccessStatusCode)
+                    {
+                        _logger.LogWarning("Falha ao enviar resultado do comando RMM {CommandId}: HTTP {StatusCode}.",
+                            cmd.CommandId, (int)postResp.StatusCode);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Erro ao executar/reportar comando RMM {CommandId} ({CommandType}).",
+                        cmd.CommandId, cmd.CommandType);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Encerramento normal do serviço
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha no polling de comandos RMM pendentes.");
+        }
+    }
+
+    public async Task CollectAndSendLocalUsersAsync(AgentIdentity identity, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var baseUrl = (identity.ServerUrl ?? _options.ServerUrl ?? string.Empty).TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(identity.Credential))
+            {
+                return;
+            }
+
+            var users = await Task.Run(WindowsLocalUsersCollector.Collect, cancellationToken);
+            var payload = new
+            {
+                deviceId = identity.DeviceId,
+                collectedAtUtc = DateTimeOffset.UtcNow,
+                users
+            };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/agents/local-users")
+            {
+                Content = JsonContent.Create(payload, options: JsonOptions)
+            };
+            req.Headers.Add("X-Agent-Id", identity.DeviceId.ToString());
+            req.Headers.Add("X-Agent-Credential", identity.Credential);
+
+            using var resp = await RmmHttpClient.SendAsync(req, cancellationToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Falha ao enviar usuários locais: HTTP {StatusCode}.", (int)resp.StatusCode);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Encerramento normal do serviço
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha ao coletar/enviar usuários locais do Windows.");
+        }
+    }
 }

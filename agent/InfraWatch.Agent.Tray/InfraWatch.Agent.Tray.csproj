@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>InfraWatch.Agent.Tray</RootNamespace>
     <AssemblyName>InfraWatch.Agent.Tray</AssemblyName>
-    <Version>1.0.1</Version>
+    <Version>1.0.37</Version>
     <Product>InfraWatch Enterprise Agent</Product>
     <Company>InfraWatch Enterprise</Company>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>

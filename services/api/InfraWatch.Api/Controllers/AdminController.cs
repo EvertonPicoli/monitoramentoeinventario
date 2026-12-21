@@ -19,7 +19,9 @@ public sealed class AdminController(
     InfraWatchDbContext db,
     ITenantContext tenantContext,
     AuditService auditService,
-    IOptions<WebhookOptions> webhookOptions) : ControllerBase
+    IOptions<WebhookOptions> webhookOptions,
+    VirusTotalScanService virusTotalScanService,
+    EventAiAnalysisService eventAiAnalysisService) : ControllerBase
 {
     private static readonly Dictionary<string, string> AllowedChannelTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -342,5 +344,209 @@ public sealed class AdminController(
         db.NotificationChannels.Add(channel);
         await db.SaveChangesAsync(ct);
         return Created(string.Empty, channel);
+    }
+
+    [HttpGet("settings/virustotal")]
+    [RequirePermission(Security.Permissions.SettingsManage)]
+    public async Task<IActionResult> GetVirusTotalSettings(CancellationToken ct)
+    {
+        var (apiKey, source) = await virusTotalScanService.ResolveApiKeyAsync(ct);
+        return Ok(new
+        {
+            configured = !string.IsNullOrWhiteSpace(apiKey),
+            source,
+            maskedKey = VirusTotalScanService.MaskApiKey(apiKey)
+        });
+    }
+
+    public sealed record UpdateVirusTotalSettingsRequest(string? ApiKey);
+
+    [HttpPut("settings/virustotal")]
+    [RequirePermission(Security.Permissions.SettingsManage)]
+    public async Task<IActionResult> UpdateVirusTotalSettings([FromBody] UpdateVirusTotalSettingsRequest request, CancellationToken ct)
+    {
+        if (!tenantContext.TenantId.HasValue)
+            throw new DomainException("TENANT_REQUIRED", "Contexto de tenant obrigatório.");
+
+        var sanitizedKey = request.ApiKey?.Trim() ?? string.Empty;
+        var existing = await db.SystemSettings.FirstOrDefaultAsync(s => s.Key == VirusTotalScanService.SettingKey, ct);
+
+        if (string.IsNullOrWhiteSpace(sanitizedKey))
+        {
+            if (existing is not null)
+            {
+                db.SystemSettings.Remove(existing);
+                await db.SaveChangesAsync(ct);
+                await auditService.RecordAsync("VIRUSTOTAL_API_KEY_REMOVED", nameof(SystemSetting), existing.Id.ToString(), new { Key = VirusTotalScanService.SettingKey }, ct: ct);
+            }
+
+            var (fallbackKey, fallbackSource) = await virusTotalScanService.ResolveApiKeyAsync(ct);
+            return Ok(new
+            {
+                configured = !string.IsNullOrWhiteSpace(fallbackKey),
+                source = fallbackSource,
+                maskedKey = VirusTotalScanService.MaskApiKey(fallbackKey)
+            });
+        }
+
+        if (existing is null)
+        {
+            existing = new SystemSetting
+            {
+                TenantId = tenantContext.TenantId.Value,
+                Key = VirusTotalScanService.SettingKey,
+                Value = sanitizedKey,
+                Category = "Integrations",
+                Description = "Chave da API v3 do VirusTotal para verificação de hashes SHA-256 de processos.",
+                IsSecret = true
+            };
+            db.SystemSettings.Add(existing);
+        }
+        else
+        {
+            existing.Value = sanitizedKey;
+            existing.Category = "Integrations";
+            existing.Description = "Chave da API v3 do VirusTotal para verificação de hashes SHA-256 de processos.";
+            existing.IsSecret = true;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await auditService.RecordAsync("VIRUSTOTAL_API_KEY_UPDATED", nameof(SystemSetting), existing.Id.ToString(), new { existing.Key }, ct: ct);
+
+        return Ok(new
+        {
+            configured = true,
+            source = "Database",
+            maskedKey = VirusTotalScanService.MaskApiKey(sanitizedKey)
+        });
+    }
+
+    [HttpGet("settings/ai")]
+    [RequirePermission(Security.Permissions.SettingsManage)]
+    public async Task<IActionResult> GetAiSettings(CancellationToken ct)
+    {
+        var resolved = await eventAiAnalysisService.ResolveSettingsAsync(ct);
+        return Ok(new
+        {
+            configured = !string.IsNullOrWhiteSpace(resolved.ApiKey),
+            provider = resolved.Provider,
+            model = resolved.Model,
+            maskedKey = EventAiAnalysisService.MaskApiKey(resolved.ApiKey),
+            source = resolved.Source
+        });
+    }
+
+    public sealed record UpdateAiSettingsRequest(
+        string? Provider,
+        string? Model,
+        string? ApiKey,
+        bool ClearApiKey = false);
+
+    [HttpPut("settings/ai")]
+    [RequirePermission(Security.Permissions.SettingsManage)]
+    public async Task<IActionResult> UpdateAiSettings([FromBody] UpdateAiSettingsRequest request, CancellationToken ct)
+    {
+        if (!tenantContext.TenantId.HasValue)
+            throw new DomainException("TENANT_REQUIRED", "Contexto de tenant obrigatório.");
+
+        var tenantId = tenantContext.TenantId.Value;
+        var provider = EventAiAnalysisService.NormalizeProvider(request.Provider);
+        var model = string.IsNullOrWhiteSpace(request.Model)
+            ? EventAiAnalysisService.GetDefaultModel(provider)
+            : request.Model.Trim();
+
+        await UpsertSystemSettingAsync(
+            tenantId,
+            EventAiAnalysisService.ProviderSettingKey,
+            provider,
+            "AI",
+            "Provedor de Inteligência Artificial generativa para análise de eventos (Gemini, OpenAI ou Grok).",
+            isSecret: false,
+            ct);
+
+        await UpsertSystemSettingAsync(
+            tenantId,
+            EventAiAnalysisService.ModelSettingKey,
+            model,
+            "AI",
+            "Modelo de IA utilizado na análise de eventos do Windows.",
+            isSecret: false,
+            ct);
+
+        var apiKeyChanged = false;
+        var apiKeyRemoved = false;
+
+        if (request.ClearApiKey)
+        {
+            var existingKey = await db.SystemSettings
+                .FirstOrDefaultAsync(s => s.Key == EventAiAnalysisService.ApiKeySettingKey, ct);
+            if (existingKey is not null)
+            {
+                db.SystemSettings.Remove(existingKey);
+                apiKeyRemoved = true;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(request.ApiKey))
+        {
+            await UpsertSystemSettingAsync(
+                tenantId,
+                EventAiAnalysisService.ApiKeySettingKey,
+                request.ApiKey.Trim(),
+                "AI",
+                "Chave de API do provedor de Inteligência Artificial.",
+                isSecret: true,
+                ct);
+            apiKeyChanged = true;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        await auditService.RecordAsync(
+            "AI_SETTINGS_UPDATED",
+            nameof(SystemSetting),
+            EventAiAnalysisService.ProviderSettingKey,
+            new { provider, model, apiKeyChanged, apiKeyRemoved },
+            ct: ct);
+
+        var resolved = await eventAiAnalysisService.ResolveSettingsAsync(ct);
+        return Ok(new
+        {
+            configured = !string.IsNullOrWhiteSpace(resolved.ApiKey),
+            provider = resolved.Provider,
+            model = resolved.Model,
+            maskedKey = EventAiAnalysisService.MaskApiKey(resolved.ApiKey),
+            source = resolved.Source
+        });
+    }
+
+    private async Task UpsertSystemSettingAsync(
+        Guid tenantId,
+        string key,
+        string value,
+        string category,
+        string description,
+        bool isSecret,
+        CancellationToken ct)
+    {
+        var existing = await db.SystemSettings.FirstOrDefaultAsync(s => s.Key == key, ct);
+        if (existing is null)
+        {
+            db.SystemSettings.Add(new SystemSetting
+            {
+                TenantId = tenantId,
+                Key = key,
+                Value = value,
+                Category = category,
+                Description = description,
+                IsSecret = isSecret
+            });
+        }
+        else
+        {
+            existing.Value = value;
+            existing.Category = category;
+            existing.Description = description;
+            existing.IsSecret = isSecret;
+        }
     }
 }

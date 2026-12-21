@@ -37,6 +37,21 @@ public sealed class Company : TenantEntityBase
 
     public bool IsActive { get; set; } = true;
 
+    public bool UsbStorageBlocked { get; set; }
+
+    [MaxLength(256)]
+    public string? UsbUnlockPasswordHash { get; set; }
+
+    public int UsbUnlockDurationMinutes { get; set; } = 30;
+
+    public DateTimeOffset? UsbPolicyUpdatedAtUtc { get; set; }
+
+    public bool SiteBlockEnabled { get; set; }
+
+    public string BlockedDomainsJson { get; set; } = "[]";
+
+    public DateTimeOffset? SiteBlockUpdatedAtUtc { get; set; }
+
     public Tenant? Tenant { get; set; }
     public ICollection<Site> Sites { get; set; } = new List<Site>();
     public ICollection<Department> Departments { get; set; } = new List<Department>();

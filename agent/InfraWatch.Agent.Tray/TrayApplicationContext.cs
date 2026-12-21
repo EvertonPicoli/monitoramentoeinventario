@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using InfraWatch.Agent.Core.Security;
 
 namespace InfraWatch.Agent.Tray;
 
@@ -11,9 +12,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _openSupportChatItem;
     private readonly ToolStripMenuItem _openPanelItem;
     private readonly ToolStripMenuItem _diagnoseItem;
+    private readonly ToolStripMenuItem _usbUnlockItem;
+    private readonly ToolStripMenuItem _usbLockNowItem;
     private readonly ToolStripMenuItem _restartServiceItem;
     private readonly ToolStripMenuItem _exitItem;
     private readonly System.Windows.Forms.Timer _refreshTimer;
+
+    private DateTimeOffset? _usbUnlockedUntilUtc;
 
     private MainStatusForm? _mainForm;
     private Icon? _currentIcon;
@@ -40,6 +45,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         _diagnoseItem = new ToolStripMenuItem("Executar Diagnóstico Local");
         _diagnoseItem.Click += async (_, _) => await RunDiagnosticsFromTrayAsync();
 
+        _usbUnlockItem = new ToolStripMenuItem("Liberar Pendrive (Senha)");
+        _usbUnlockItem.Click += (_, _) => OpenUsbUnlockDialog();
+
+        _usbLockNowItem = new ToolStripMenuItem("Bloquear Pendrive Agora")
+        {
+            Visible = false
+        };
+        _usbLockNowItem.Click += (_, _) => LockUsbNow();
+
         _restartServiceItem = new ToolStripMenuItem("Iniciar / Reiniciar Serviço");
         _restartServiceItem.Click += async (_, _) => await RestartServiceFromTrayAsync();
 
@@ -52,6 +66,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _contextMenu.Items.Add(_openSupportChatItem);
         _contextMenu.Items.Add(_openPanelItem);
         _contextMenu.Items.Add(_diagnoseItem);
+        _contextMenu.Items.Add(_usbUnlockItem);
+        _contextMenu.Items.Add(_usbLockNowItem);
         _contextMenu.Items.Add(_restartServiceItem);
         _contextMenu.Items.Add(new ToolStripSeparator());
         _contextMenu.Items.Add(_exitItem);
@@ -115,7 +131,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void UpdateMenuHeader(TrayAgentSnapshot snapshot)
     {
-        _headerItem.Text = $"InfraWatch Agent — {snapshot.ShortStatusText}";
+        _headerItem.Text = $"InfraWatch Agent v{new InfraWatch.Agent.Core.Configuration.AgentOptions().AgentVersion} — {snapshot.ShortStatusText}";
     }
 
     private void ShowMainForm()
@@ -138,6 +154,43 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         _mainForm.Activate();
+    }
+
+    private void OpenUsbUnlockDialog()
+    {
+        using var dialog = new UsbUnlockDialogForm();
+        if (dialog.ShowDialog() == DialogResult.OK && dialog.Unlocked)
+        {
+            _usbUnlockedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(dialog.DurationMinutes);
+            _usbLockNowItem.Visible = true;
+            _notifyIcon.ShowBalloonTip(
+                5000,
+                "Pendrive Liberado",
+                $"Armazenamento USB liberado por {dialog.DurationMinutes} minuto(s).",
+                ToolTipIcon.Info);
+        }
+    }
+
+    private void LockUsbNow()
+    {
+        var (success, error) = UsbStoragePolicyManager.ApplyUsbStoragePolicy(blocked: true);
+        if (!success)
+        {
+            MessageBox.Show(
+                $"Não foi possível bloquear o pendrive.\n\nDetalhes: {error}\n\nExecute o aplicativo como Administrador (elevação UAC).",
+                "Permissão Necessária",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
+        _usbUnlockedUntilUtc = null;
+        _usbLockNowItem.Visible = false;
+        _notifyIcon.ShowBalloonTip(
+            5000,
+            "Pendrive Bloqueado",
+            "Armazenamento USB bloqueado novamente.",
+            ToolTipIcon.Info);
     }
 
     private async Task RunDiagnosticsFromTrayAsync()

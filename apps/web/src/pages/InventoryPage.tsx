@@ -910,6 +910,32 @@ export function InventoryPage() {
       {/* ==================== NÍVEL 3: INVENTÁRIO COMPLETO DO COMPUTADOR ==================== */}
       {selectedDeviceId !== null && activeDevice && (
         <div className="w-full space-y-5">
+          {(activeDevice.pendingChangesCount ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-3.5 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200">
+              <div className="flex items-center gap-3">
+                <ClipboardCheck className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <p className="text-sm font-semibold">
+                    {activeDevice.pendingChangesCount === 1
+                      ? 'Existe 1 alteração de hardware pendente de análise para este computador.'
+                      : `Existem ${activeDevice.pendingChangesCount} alterações de hardware pendentes de análise para este computador.`}
+                  </p>
+                  <p className="text-xs text-amber-800/80 dark:text-amber-300/80">
+                    Revise a diferença entre o hardware detectado e o inventário oficial para aprovar ou contestar.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/changes')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-700"
+              >
+                Analisar / Aprovar Alterações
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {/* Cabeçalho Patrimonial + Ações + QR Code */}
           <div className="iw-card p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">

@@ -28,7 +28,19 @@ public static class InfraWatchServiceCollectionExtensions
             {
                 AllowAutoRedirect = false
             });
-        services.AddHttpClient("AiClient");
+        services.AddHttpClient(EventAiAnalysisService.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(25);
+        });
+        services.AddHttpClient(VirusTotalScanService.HttpClientName, client =>
+        {
+            client.BaseAddress = new Uri("https://www.virustotal.com/api/v3/");
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
+        services.AddHttpClient(VictoriaMetricsService.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(3);
+        });
 
         services.AddScoped<ITenantContext, TenantContext>();
 
@@ -75,7 +87,11 @@ public static class InfraWatchServiceCollectionExtensions
         services.AddScoped<DiagnosticAndHealthService>();
         services.AddScoped<AiLearningService>();
         services.AddScoped<ReportExportService>();
+        services.AddScoped<VirusTotalScanService>();
+        services.AddScoped<EventAiAnalysisService>();
+        services.AddSingleton<VictoriaMetricsService>();
         services.AddSingleton<IRemoteSessionRegistry, RemoteSessionRegistry>();
+        services.AddHostedService<TelemetryRetentionWorker>();
 
         return services;
     }

@@ -65,7 +65,7 @@ public sealed class MainStatusForm : Form
 
         var subtitleLabel = new Label
         {
-            Text = "Monitoramento de Hardware, Inventário e Acesso Remoto",
+            Text = $"Monitoramento de Hardware, Inventário e Acesso Remoto · v{new InfraWatch.Agent.Core.Configuration.AgentOptions().AgentVersion}",
             ForeColor = Color.FromArgb(148, 163, 184),
             Font = new Font("Segoe UI", 8.5f),
             AutoSize = true,

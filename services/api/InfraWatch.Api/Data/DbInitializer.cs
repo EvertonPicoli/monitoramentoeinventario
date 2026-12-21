@@ -22,7 +22,14 @@ public static class DbInitializer
             await EnsureAgentConfigurationsColumnsIfMissingAsync(db, ct);
             await EnsureSupportTicketTablesIfMissingAsync(db, ct);
             await EnsureAiKnowledgeTablesIfMissingAsync(db, ct);
+            await EnsureDeviceProcessSnapshotsTableIfMissingAsync(db, ct);
+            await EnsureVirusTotalHashCachesTableIfMissingAsync(db, ct);
+            await EnsureCompaniesUsbPolicyColumnsIfMissingAsync(db, ct);
+            await EnsureCompaniesSiteBlockColumnsIfMissingAsync(db, ct);
+            await EnsureRmmTablesIfMissingAsync(db, ct);
+            await EnsureDeviceLocalUsersTableIfMissingAsync(db, ct);
             await SeedRolesAndPermissionsAsync(db, ct);
+            await SeedRmmDefaultsAsync(db, ct);
             logger.LogInformation("Banco de dados InfraWatch inicializado com sucesso (Provider: {Provider}).", db.Database.ProviderName);
         }
     }
@@ -430,5 +437,414 @@ public static class DbInitializer
             CREATE INDEX IF NOT EXISTS "IX_DeviceTelemetryBaselines_DeviceId" ON "DeviceTelemetryBaselines" ("DeviceId");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_DeviceTelemetryBaselines_TenantId_DeviceId_MetricKey" ON "DeviceTelemetryBaselines" ("TenantId", "DeviceId", "MetricKey");
             """, ct);
+    }
+
+    private static async Task EnsureDeviceProcessSnapshotsTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "DeviceProcessSnapshots" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DeviceProcessSnapshots" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "CompanyId" TEXT NOT NULL,
+                "TotalProcessCount" INTEGER NOT NULL,
+                "TotalCpuPercent" REAL NOT NULL,
+                "TotalMemoryBytes" INTEGER NOT NULL,
+                "ProcessesJson" TEXT NOT NULL,
+                "ConnectionsJson" TEXT NOT NULL DEFAULT '[]',
+                "CollectedAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_DeviceProcessSnapshots_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_DeviceProcessSnapshots_TenantId_DeviceId" ON "DeviceProcessSnapshots" ("TenantId", "DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_DeviceProcessSnapshots_TenantId_CompanyId" ON "DeviceProcessSnapshots" ("TenantId", "CompanyId");
+            CREATE INDEX IF NOT EXISTS "IX_DeviceProcessSnapshots_DeviceId" ON "DeviceProcessSnapshots" ("DeviceId");
+            """, ct);
+
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+            await conn.OpenAsync(ct);
+
+        try
+        {
+            var hasConnectionsJson = false;
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """PRAGMA table_info("DeviceProcessSnapshots");""";
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var colName = reader.GetString(1);
+                    if (string.Equals(colName, "ConnectionsJson", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasConnectionsJson = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasConnectionsJson)
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "DeviceProcessSnapshots" ADD COLUMN "ConnectionsJson" TEXT NOT NULL DEFAULT '[]';""", ct);
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+                await conn.CloseAsync();
+        }
+    }
+
+    private static async Task EnsureVirusTotalHashCachesTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "VirusTotalHashCaches" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_VirusTotalHashCaches" PRIMARY KEY,
+                "Sha256" TEXT NOT NULL,
+                "Verdict" INTEGER NOT NULL,
+                "MaliciousCount" INTEGER NOT NULL,
+                "SuspiciousCount" INTEGER NOT NULL,
+                "HarmlessCount" INTEGER NOT NULL,
+                "UndetectedCount" INTEGER NOT NULL,
+                "TotalEngines" INTEGER NOT NULL,
+                "ThreatLabel" TEXT NULL,
+                "VirusTotalUrl" TEXT NULL,
+                "CheckedAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_VirusTotalHashCaches_Sha256" ON "VirusTotalHashCaches" ("Sha256");
+            """, ct);
+    }
+
+    private static async Task EnsureCompaniesUsbPolicyColumnsIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+            await conn.OpenAsync(ct);
+
+        try
+        {
+            var existingColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """PRAGMA table_info("Companies");""";
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    existingColumns.Add(reader.GetString(1));
+                }
+            }
+
+            if (!existingColumns.Contains("UsbStorageBlocked"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "UsbStorageBlocked" INTEGER NOT NULL DEFAULT 0;""", ct);
+            }
+
+            if (!existingColumns.Contains("UsbUnlockPasswordHash"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "UsbUnlockPasswordHash" TEXT NULL;""", ct);
+            }
+
+            if (!existingColumns.Contains("UsbUnlockDurationMinutes"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "UsbUnlockDurationMinutes" INTEGER NOT NULL DEFAULT 30;""", ct);
+            }
+
+            if (!existingColumns.Contains("UsbPolicyUpdatedAtUtc"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "UsbPolicyUpdatedAtUtc" TEXT NULL;""", ct);
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+                await conn.CloseAsync();
+        }
+    }
+
+    private static async Task EnsureCompaniesSiteBlockColumnsIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+            await conn.OpenAsync(ct);
+
+        try
+        {
+            var existingColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """PRAGMA table_info("Companies");""";
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    existingColumns.Add(reader.GetString(1));
+                }
+            }
+
+            if (!existingColumns.Contains("SiteBlockEnabled"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "SiteBlockEnabled" INTEGER NOT NULL DEFAULT 0;""", ct);
+            }
+
+            if (!existingColumns.Contains("BlockedDomainsJson"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "BlockedDomainsJson" TEXT NOT NULL DEFAULT '[]';""", ct);
+            }
+
+            if (!existingColumns.Contains("SiteBlockUpdatedAtUtc"))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Companies" ADD COLUMN "SiteBlockUpdatedAtUtc" TEXT NULL;""", ct);
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+                await conn.CloseAsync();
+        }
+    }
+
+    private static async Task EnsureRmmTablesIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "RemoteCommands" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_RemoteCommands" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "CommandType" INTEGER NOT NULL,
+                "Payload" TEXT NOT NULL,
+                "TimeoutSeconds" INTEGER NOT NULL,
+                "Status" INTEGER NOT NULL,
+                "ExitCode" INTEGER NULL,
+                "StdOut" TEXT NULL,
+                "StdErr" TEXT NULL,
+                "RequestedByUserId" TEXT NULL,
+                "RequestedByName" TEXT NULL,
+                "DispatchedAtUtc" TEXT NULL,
+                "CompletedAtUtc" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_RemoteCommands_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_RemoteCommands_DeviceId" ON "RemoteCommands" ("DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_RemoteCommands_TenantId_DeviceId_Status" ON "RemoteCommands" ("TenantId", "DeviceId", "Status");
+            CREATE INDEX IF NOT EXISTS "IX_RemoteCommands_TenantId_DeviceId_CreatedAtUtc" ON "RemoteCommands" ("TenantId", "DeviceId", "CreatedAtUtc");
+
+            CREATE TABLE IF NOT EXISTS "ScriptTemplates" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_ScriptTemplates" PRIMARY KEY,
+                "Name" TEXT NOT NULL,
+                "Description" TEXT NOT NULL,
+                "Category" TEXT NOT NULL,
+                "ScriptType" TEXT NOT NULL,
+                "Content" TEXT NOT NULL,
+                "IsBuiltIn" INTEGER NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_ScriptTemplates_TenantId_Category_Name" ON "ScriptTemplates" ("TenantId", "Category", "Name");
+
+            CREATE TABLE IF NOT EXISTS "SoftwareCatalogItems" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_SoftwareCatalogItems" PRIMARY KEY,
+                "Name" TEXT NOT NULL,
+                "PackageId" TEXT NOT NULL,
+                "Source" TEXT NOT NULL,
+                "Category" TEXT NOT NULL,
+                "Description" TEXT NULL,
+                "IsBuiltIn" INTEGER NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_SoftwareCatalogItems_TenantId_PackageId" ON "SoftwareCatalogItems" ("TenantId", "PackageId");
+
+            CREATE TABLE IF NOT EXISTS "DiscoveredNetworkAssets" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DiscoveredNetworkAssets" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "CompanyId" TEXT NOT NULL,
+                "IpAddress" TEXT NOT NULL,
+                "Hostname" TEXT NULL,
+                "MacAddress" TEXT NULL,
+                "AssetType" TEXT NOT NULL,
+                "OpenPorts" TEXT NOT NULL,
+                "IsOnline" INTEGER NOT NULL,
+                "LatencyMs" INTEGER NULL,
+                "DiscoveredAtUtc" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL,
+                CONSTRAINT "FK_DiscoveredNetworkAssets_Devices_DeviceId" FOREIGN KEY ("DeviceId") REFERENCES "Devices" ("Id") ON DELETE CASCADE,
+                CONSTRAINT "FK_DiscoveredNetworkAssets_Companies_CompanyId" FOREIGN KEY ("CompanyId") REFERENCES "Companies" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_DiscoveredNetworkAssets_DeviceId" ON "DiscoveredNetworkAssets" ("DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_DiscoveredNetworkAssets_CompanyId" ON "DiscoveredNetworkAssets" ("CompanyId");
+            CREATE INDEX IF NOT EXISTS "IX_DiscoveredNetworkAssets_TenantId_CompanyId_DeviceId" ON "DiscoveredNetworkAssets" ("TenantId", "CompanyId", "DeviceId");
+            CREATE INDEX IF NOT EXISTS "IX_DiscoveredNetworkAssets_TenantId_CompanyId_IpAddress" ON "DiscoveredNetworkAssets" ("TenantId", "CompanyId", "IpAddress");
+
+            CREATE TABLE IF NOT EXISTS "AgentUpdateReleases" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_AgentUpdateReleases" PRIMARY KEY,
+                "Version" TEXT NOT NULL,
+                "FileName" TEXT NOT NULL,
+                "StorageFileName" TEXT NOT NULL,
+                "FileSizeBytes" INTEGER NOT NULL,
+                "Sha256" TEXT NOT NULL,
+                "Notes" TEXT NULL,
+                "UploadedAtUtc" TEXT NOT NULL,
+                "UploadedByUserId" TEXT NULL,
+                "UploadedByName" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_AgentUpdateReleases_TenantId_UploadedAtUtc" ON "AgentUpdateReleases" ("TenantId", "UploadedAtUtc");
+            """, ct);
+    }
+
+    private static async Task EnsureDeviceLocalUsersTableIfMissingAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsSqlite())
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "DeviceLocalUsers" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_DeviceLocalUsers" PRIMARY KEY,
+                "DeviceId" TEXT NOT NULL,
+                "Username" TEXT NOT NULL,
+                "FullName" TEXT NULL,
+                "Sid" TEXT NULL,
+                "IsEnabled" INTEGER NOT NULL,
+                "IsAdmin" INTEGER NOT NULL,
+                "PasswordRequired" INTEGER NOT NULL,
+                "Description" TEXT NULL,
+                "LastSeenAtUtc" TEXT NOT NULL,
+                "IsRemoved" INTEGER NOT NULL DEFAULT 0,
+                "RemovedAtUtc" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "ConcurrencyStamp" TEXT NOT NULL,
+                "TenantId" TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_DeviceLocalUsers_DeviceId_Username" ON "DeviceLocalUsers" ("DeviceId", "Username");
+            """, ct);
+    }
+
+    private static async Task SeedRmmDefaultsAsync(InfraWatchDbContext db, CancellationToken ct)
+    {
+        var tenantIds = await db.Tenants.Select(t => t.Id).ToListAsync(ct);
+        if (tenantIds.Count == 0)
+            return;
+
+        var defaultScripts = new (string Name, string Description, string Category, string ScriptType, string Content)[]
+        {
+            ("Limpar Arquivos Temporários", "Remove arquivos temporários do sistema e do usuário para liberar espaço em disco.", "Manutenção", "PowerShell",
+                "Remove-Item -Path \"$env:TEMP\\*\", \"C:\\Windows\\Temp\\*\" -Recurse -Force -ErrorAction SilentlyContinue; Write-Output 'Limpeza de arquivos temporários concluída.'"),
+            ("Reiniciar Spooler de Impressão", "Reinicia o serviço de spooler e limpa a fila de impressão travada.", "Impressão", "PowerShell",
+                "Stop-Service -Name Spooler -Force; Remove-Item -Path 'C:\\Windows\\System32\\spool\\PRINTERS\\*' -Force -ErrorAction SilentlyContinue; Start-Service -Name Spooler; Write-Output 'Spooler de impressão reiniciado com sucesso.'"),
+            ("Limpar Cache DNS", "Executa flushdns para corrigir problemas de resolução de nomes na estação.", "Rede", "Cmd",
+                "ipconfig /flushdns"),
+            ("Atualizar Políticas GPO", "Força a atualização das Políticas de Grupo (Active Directory).", "Segurança", "Cmd",
+                "gpupdate /force"),
+            ("Verificar Integridade SFC", "Executa o Verificador de Arquivos do Sistema (SFC) para diagnosticar arquivos corrompidos do Windows.", "Diagnóstico", "Cmd",
+                "sfc /scannow"),
+            ("Listar Serviços Parados", "Lista todos os serviços com inicialização automática que estão parados no momento.", "Diagnóstico", "PowerShell",
+                "Get-Service | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | Select-Object Name, DisplayName, Status | Format-Table -AutoSize")
+        };
+
+        var defaultSoftware = new (string Name, string PackageId, string Source, string Category, string Description)[]
+        {
+            ("Google Chrome", "Google.Chrome", "winget", "Navegadores", "Navegador web Google Chrome (versão estável)."),
+            ("Mozilla Firefox", "Mozilla.Firefox", "winget", "Navegadores", "Navegador web Mozilla Firefox."),
+            ("7-Zip", "7zip.7zip", "winget", "Utilitários", "Compactador e descompactador de arquivos de código aberto."),
+            ("Adobe Acrobat Reader (64-bit)", "Adobe.Acrobat.Reader.64-bit", "winget", "Produtividade", "Leitor de documentos PDF Adobe Acrobat Reader."),
+            ("VLC Media Player", "VideoLAN.VLC", "winget", "Multimídia", "Reprodutor multimídia multiplataforma VLC."),
+            ("Notepad++", "Notepad++.Notepad++", "winget", "Produtividade", "Editor de texto e código fonte leve."),
+            ("AnyDesk", "AnyDeskSoftwareGmbH.AnyDesk", "winget", "Acesso Remoto", "Cliente de acesso remoto AnyDesk."),
+            ("Visual Studio Code", "Microsoft.VisualStudioCode", "winget", "Desenvolvimento", "Editor de código Visual Studio Code.")
+        };
+
+        foreach (var tenantId in tenantIds)
+        {
+            var existingScriptNames = await db.ScriptTemplates
+                .Where(s => s.TenantId == tenantId && s.IsBuiltIn)
+                .Select(s => s.Name)
+                .ToListAsync(ct);
+            var scriptSet = existingScriptNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var s in defaultScripts)
+            {
+                if (!scriptSet.Contains(s.Name))
+                {
+                    db.ScriptTemplates.Add(new ScriptTemplate
+                    {
+                        TenantId = tenantId,
+                        Name = s.Name,
+                        Description = s.Description,
+                        Category = s.Category,
+                        ScriptType = s.ScriptType,
+                        Content = s.Content,
+                        IsBuiltIn = true
+                    });
+                }
+            }
+
+            var existingPackageIds = await db.SoftwareCatalogItems
+                .Where(s => s.TenantId == tenantId && s.IsBuiltIn)
+                .Select(s => s.PackageId)
+                .ToListAsync(ct);
+            var pkgSet = existingPackageIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var sw in defaultSoftware)
+            {
+                if (!pkgSet.Contains(sw.PackageId))
+                {
+                    db.SoftwareCatalogItems.Add(new SoftwareCatalogItem
+                    {
+                        TenantId = tenantId,
+                        Name = sw.Name,
+                        PackageId = sw.PackageId,
+                        Source = sw.Source,
+                        Category = sw.Category,
+                        Description = sw.Description,
+                        IsBuiltIn = true
+                    });
+                }
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
     }
 }

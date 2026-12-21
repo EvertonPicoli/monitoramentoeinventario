@@ -3,7 +3,7 @@
 
   <Package Name="InfraWatch Enterprise Agent"
            Manufacturer="InfraWatch Enterprise"
-           Version="1.0.9.0"
+           Version="1.0.37.0"
            UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
            Scope="perMachine">
 
@@ -164,16 +164,34 @@
       </Component>
     </ComponentGroup>
 
-    <!-- Abre o aplicativo na bandeja do sistema imediatamente após concluir a instalação/upgrade -->
+    <!-- Adiciona exceção no Windows Defender para evitar bloqueio do driver de sensores (WinRing0) -->
+    <CustomAction Id="AddDefenderExclusion"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;try { Add-MpPreference -ExclusionPath '[INSTALLFOLDER]' -ErrorAction SilentlyContinue } catch {}&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <!-- Fecha o ícone da bandeja antigo antes de atualizar os binários -->
+    <CustomAction Id="CloseTrayApp"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="taskkill.exe /F /IM InfraWatch.Agent.Tray.exe"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <!-- Abre o aplicativo na bandeja diretamente na sessão interativa do usuário logado (funciona mesmo em upgrade silencioso /qn via LocalSystem) -->
     <CustomAction Id="LaunchTrayApp"
-                  FileRef="InfraWatchAgentTrayExe"
-                  ExeCommand=""
-                  Execute="immediate"
-                  Impersonate="yes"
-                  Return="asyncNoWait" />
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]launch-tray.ps1&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
 
     <InstallExecuteSequence>
-      <Custom Action="LaunchTrayApp" After="InstallFinalize" Condition="NOT Installed AND NOT REMOVE" />
+      <Custom Action="CloseTrayApp" Before="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="AddDefenderExclusion" Before="StartServices" Condition="NOT REMOVE" />
+      <Custom Action="LaunchTrayApp" After="StartServices" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="InfraWatch Enterprise Agent" Level="1">

@@ -181,6 +181,9 @@ public sealed record AgentConfigurationResponse
     public bool CollectBackupStatus { get; init; } = true;
     public int MaxOfflineQueueSize { get; init; } = 10_000;
     public int MaxBatchSize { get; init; } = 250;
+    public bool UsbStorageBlocked { get; init; }
+    public int UsbUnlockDurationMinutes { get; init; } = 30;
+    public bool HasUsbPassword { get; init; }
     public AgentUpdateManifestDto? UpdateManifest { get; init; }
 }
 

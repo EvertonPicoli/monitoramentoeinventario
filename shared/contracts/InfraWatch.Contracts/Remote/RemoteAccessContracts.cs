@@ -104,3 +104,40 @@ public sealed record RemoteDeviceAvailabilityDto(
     DateTimeOffset? ConnectedAtUtc,
     int ActiveSessionsCount
 );
+
+public sealed record RemoteFileEntryDto(
+    string Name,
+    string FullPath,
+    bool IsDirectory,
+    long SizeBytes,
+    DateTimeOffset LastModifiedUtc
+);
+
+public sealed record RemoteFileListResponseDto(
+    Guid SessionId,
+    string CurrentPath,
+    string? ParentPath,
+    List<RemoteFileEntryDto> Entries,
+    string? Error = null
+);
+
+public sealed record RemoteFileChunkDto(
+    Guid SessionId,
+    string TransferId,
+    string FileName,
+    string? RemoteDirectory,
+    int ChunkIndex,
+    int TotalChunks,
+    long TotalSizeBytes,
+    string DataBase64
+);
+
+public sealed record RemoteFileTransferResultDto(
+    Guid SessionId,
+    string TransferId,
+    string Direction,
+    string FileName,
+    string? RemotePath,
+    bool Success,
+    string? Message = null
+);

@@ -22,6 +22,10 @@ public sealed class RemoteAccessClientService : BackgroundService
 {
     public const string AgentIdHeader = "X-Agent-Id";
     public const string AgentCredentialHeader = "X-Agent-Credential";
+    private const long MaxFileTransferBytes = 100L * 1024 * 1024; // 100 MB (legado)
+    private const int FileChunkSizeBytes = 512 * 1024; // 512 KB (legado)
+    private const int StreamChunkSizeBytes = 4 * 1024 * 1024; // 4 MB (streaming HTTP)
+    private const int MaxStreamChunkRetries = 3;
 
     private readonly ICredentialStore _credentialStore;
     private readonly IRemoteDesktopBackend _desktopBackend;
@@ -30,7 +34,9 @@ public sealed class RemoteAccessClientService : BackgroundService
     private readonly IAgentStatusTracker? _statusTracker;
 
     private readonly ConcurrentDictionary<Guid, ActiveCaptureSession> _activeSessions = new();
+    private readonly ConcurrentDictionary<string, PendingUpload> _pendingUploads = new();
     private HubConnection? _connection;
+    private AgentIdentity? _activeIdentity;
 
     public RemoteAccessClientService(
         ICredentialStore credentialStore,
@@ -57,6 +63,8 @@ public sealed class RemoteAccessClientService : BackgroundService
         {
             return;
         }
+
+        _activeIdentity = identity;
 
         var hubUri = ResolveHubUri(identity);
         _logger.LogInformation(
@@ -102,6 +110,7 @@ public sealed class RemoteAccessClientService : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _statusTracker?.SetRemoteConnected(false);
+        CleanupAllPendingUploads();
         await StopAllSessionsAsync();
 
         if (_connection is not null)
@@ -298,6 +307,751 @@ public sealed class RemoteAccessClientService : BackgroundService
         {
             await StopCaptureSessionAsync(sessionId);
         });
+
+        connection.On<Guid, string>("ListFiles", async (sessionId, path) =>
+        {
+            await HandleListFilesAsync(connection, sessionId, path, serviceStoppingToken);
+        });
+
+        connection.On<RemoteFileChunkDto>("ReceiveFileChunk", async chunk =>
+        {
+            await HandleReceiveFileChunkAsync(connection, chunk, serviceStoppingToken);
+        });
+
+        connection.On<Guid, string, string>("SendFileToViewer", async (sessionId, remotePath, transferId) =>
+        {
+            await HandleSendFileToViewerAsync(connection, sessionId, remotePath, transferId, serviceStoppingToken);
+        });
+
+        connection.On<Guid, string, string, string, string>("StreamFileToServer", async (sessionId, remotePath, transferId, uploadChunkUrl, uploadToken) =>
+        {
+            await HandleStreamFileToServerAsync(connection, sessionId, remotePath, transferId, uploadChunkUrl, uploadToken, serviceStoppingToken);
+        });
+
+        connection.On<Guid, string, string, string, string>("StreamFileFromServer", async (sessionId, transferId, fileName, remoteDirectory, downloadUrl) =>
+        {
+            await HandleStreamFileFromServerAsync(connection, sessionId, transferId, fileName, remoteDirectory, downloadUrl, serviceStoppingToken);
+        });
+    }
+
+    private async Task HandleListFilesAsync(
+        HubConnection connection,
+        Guid sessionId,
+        string? path,
+        CancellationToken ct)
+    {
+        RemoteFileListResponseDto response;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                var entries = new List<RemoteFileEntryDto>();
+
+                foreach (var drive in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (!drive.IsReady)
+                        {
+                            continue;
+                        }
+
+                        var label = string.IsNullOrWhiteSpace(drive.VolumeLabel)
+                            ? drive.Name
+                            : $"{drive.Name} ({drive.VolumeLabel})";
+
+                        entries.Add(new RemoteFileEntryDto(
+                            Name: label,
+                            FullPath: drive.RootDirectory.FullName,
+                            IsDirectory: true,
+                            SizeBytes: drive.TotalSize,
+                            LastModifiedUtc: DateTimeOffset.UtcNow));
+                    }
+                    catch
+                    {
+                        // Ignora unidade inacessível
+                    }
+                }
+
+                response = new RemoteFileListResponseDto(
+                    SessionId: sessionId,
+                    CurrentPath: string.Empty,
+                    ParentPath: null,
+                    Entries: entries);
+            }
+            else
+            {
+                var fullPath = Path.GetFullPath(path.Trim());
+                var dirInfo = new DirectoryInfo(fullPath);
+
+                if (!dirInfo.Exists)
+                {
+                    response = new RemoteFileListResponseDto(
+                        SessionId: sessionId,
+                        CurrentPath: fullPath,
+                        ParentPath: dirInfo.Parent?.FullName ?? string.Empty,
+                        Entries: new List<RemoteFileEntryDto>(),
+                        Error: "O diretório informado não existe.");
+                }
+                else
+                {
+                    var dirs = dirInfo.GetDirectories()
+                        .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                        .Select(d => new RemoteFileEntryDto(
+                            Name: d.Name,
+                            FullPath: d.FullName,
+                            IsDirectory: true,
+                            SizeBytes: 0,
+                            LastModifiedUtc: d.LastWriteTimeUtc));
+
+                    var files = dirInfo.GetFiles()
+                        .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                        .Select(f => new RemoteFileEntryDto(
+                            Name: f.Name,
+                            FullPath: f.FullName,
+                            IsDirectory: false,
+                            SizeBytes: f.Length,
+                            LastModifiedUtc: f.LastWriteTimeUtc));
+
+                    var entries = dirs.Concat(files).ToList();
+                    var parentPath = dirInfo.Parent?.FullName ?? string.Empty;
+
+                    response = new RemoteFileListResponseDto(
+                        SessionId: sessionId,
+                        CurrentPath: dirInfo.FullName,
+                        ParentPath: parentPath,
+                        Entries: entries);
+                }
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            response = new RemoteFileListResponseDto(
+                SessionId: sessionId,
+                CurrentPath: path ?? string.Empty,
+                ParentPath: TryGetParentPath(path),
+                Entries: new List<RemoteFileEntryDto>(),
+                Error: "Acesso negado ao diretório solicitado.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erro ao listar arquivos em '{Path}' para sessão {SessionId}.", path, sessionId);
+            response = new RemoteFileListResponseDto(
+                SessionId: sessionId,
+                CurrentPath: path ?? string.Empty,
+                ParentPath: TryGetParentPath(path),
+                Entries: new List<RemoteFileEntryDto>(),
+                Error: $"Não foi possível listar o diretório: {ex.Message}");
+        }
+
+        if (connection.State == HubConnectionState.Connected)
+        {
+            await connection.InvokeAsync("SendFileList", response, ct);
+        }
+    }
+
+    private async Task HandleReceiveFileChunkAsync(
+        HubConnection connection,
+        RemoteFileChunkDto? chunk,
+        CancellationToken ct)
+    {
+        if (chunk is null || string.IsNullOrWhiteSpace(chunk.TransferId))
+        {
+            return;
+        }
+
+        var safeName = Path.GetFileName(chunk.FileName ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    chunk.SessionId,
+                    chunk.TransferId,
+                    "Upload",
+                    chunk.FileName ?? string.Empty,
+                    null,
+                    false,
+                    "Nome de arquivo inválido."),
+                ct);
+            return;
+        }
+
+        if (chunk.TotalSizeBytes > MaxFileTransferBytes)
+        {
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    chunk.SessionId,
+                    chunk.TransferId,
+                    "Upload",
+                    safeName,
+                    null,
+                    false,
+                    "Arquivo excede o limite máximo permitido (100 MB)."),
+                ct);
+            return;
+        }
+
+        try
+        {
+            var targetDir = ResolveDefaultDownloadDirectory(chunk.RemoteDirectory);
+            Directory.CreateDirectory(targetDir);
+
+            var finalPath = Path.Combine(targetDir, safeName);
+            var upload = _pendingUploads.GetOrAdd(chunk.TransferId, _ =>
+            {
+                var partPath = Path.Combine(targetDir, $".{safeName}.{chunk.TransferId}.part");
+                var stream = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                return new PendingUpload(partPath, finalPath, stream);
+            });
+
+            var bytes = Convert.FromBase64String(chunk.DataBase64 ?? string.Empty);
+            await upload.Stream.WriteAsync(bytes, ct);
+
+            if (chunk.ChunkIndex >= chunk.TotalChunks - 1)
+            {
+                _pendingUploads.TryRemove(chunk.TransferId, out _);
+                await upload.Stream.FlushAsync(ct);
+                await upload.Stream.DisposeAsync();
+
+                File.Move(upload.PartPath, upload.FinalPath, overwrite: true);
+
+                _logger.LogInformation(
+                    "Upload concluído na sessão {SessionId}: {FinalPath} ({Size} bytes).",
+                    chunk.SessionId,
+                    upload.FinalPath,
+                    chunk.TotalSizeBytes);
+
+                await SendTransferResultAsync(
+                    connection,
+                    new RemoteFileTransferResultDto(
+                        chunk.SessionId,
+                        chunk.TransferId,
+                        "Upload",
+                        safeName,
+                        upload.FinalPath,
+                        true,
+                        "Arquivo enviado com sucesso."),
+                    ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erro no upload '{FileName}' (TransferId={TransferId}).", safeName, chunk.TransferId);
+            CleanupPendingUpload(chunk.TransferId);
+
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    chunk.SessionId,
+                    chunk.TransferId,
+                    "Upload",
+                    safeName,
+                    null,
+                    false,
+                    $"Falha ao salvar arquivo: {ex.Message}"),
+                ct);
+        }
+    }
+
+    private async Task HandleSendFileToViewerAsync(
+        HubConnection connection,
+        Guid sessionId,
+        string remotePath,
+        string transferId,
+        CancellationToken ct)
+    {
+        var fileName = Path.GetFileName(remotePath ?? string.Empty);
+        try
+        {
+            if (string.IsNullOrWhiteSpace(remotePath) || !File.Exists(remotePath))
+            {
+                await SendTransferResultAsync(
+                    connection,
+                    new RemoteFileTransferResultDto(
+                        sessionId,
+                        transferId,
+                        "Download",
+                        fileName,
+                        remotePath,
+                        false,
+                        "Arquivo não encontrado no dispositivo remoto."),
+                    ct);
+                return;
+            }
+
+            var fileInfo = new FileInfo(remotePath);
+            if (fileInfo.Length > MaxFileTransferBytes)
+            {
+                await SendTransferResultAsync(
+                    connection,
+                    new RemoteFileTransferResultDto(
+                        sessionId,
+                        transferId,
+                        "Download",
+                        fileInfo.Name,
+                        fileInfo.FullName,
+                        false,
+                        "Arquivo excede o limite máximo permitido para download (100 MB)."),
+                    ct);
+                return;
+            }
+
+            var totalSize = fileInfo.Length;
+            var totalChunks = Math.Max(1, (int)Math.Ceiling((double)totalSize / FileChunkSizeBytes));
+            var buffer = new byte[FileChunkSizeBytes];
+
+            await using var stream = new FileStream(fileInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+            for (var chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++)
+            {
+                var bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                var dataBase64 = bytesRead > 0
+                    ? Convert.ToBase64String(buffer, 0, bytesRead)
+                    : string.Empty;
+
+                var chunk = new RemoteFileChunkDto(
+                    SessionId: sessionId,
+                    TransferId: transferId,
+                    FileName: fileInfo.Name,
+                    RemoteDirectory: fileInfo.DirectoryName,
+                    ChunkIndex: chunkIndex,
+                    TotalChunks: totalChunks,
+                    TotalSizeBytes: totalSize,
+                    DataBase64: dataBase64);
+
+                if (connection.State == HubConnectionState.Connected)
+                {
+                    await connection.InvokeAsync("SendFileChunkToViewer", chunk, ct);
+                }
+            }
+
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileInfo.Name,
+                    fileInfo.FullName,
+                    true,
+                    "Download concluído."),
+                ct);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileName,
+                    remotePath,
+                    false,
+                    "Acesso negado ao arquivo solicitado."),
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erro ao enviar arquivo '{RemotePath}' na sessão {SessionId}.", remotePath, sessionId);
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileName,
+                    remotePath,
+                    false,
+                    $"Falha no download: {ex.Message}"),
+                ct);
+        }
+    }
+
+    private async Task HandleStreamFileToServerAsync(
+        HubConnection connection,
+        Guid sessionId,
+        string remotePath,
+        string transferId,
+        string uploadChunkUrl,
+        string uploadToken,
+        CancellationToken ct)
+    {
+        var fileName = Path.GetFileName(remotePath ?? string.Empty);
+        try
+        {
+            if (string.IsNullOrWhiteSpace(remotePath) || !File.Exists(remotePath))
+            {
+                await SendTransferResultAsync(
+                    connection,
+                    new RemoteFileTransferResultDto(
+                        sessionId,
+                        transferId,
+                        "Download",
+                        fileName,
+                        remotePath,
+                        false,
+                        "Arquivo não encontrado no dispositivo remoto."),
+                    ct);
+                return;
+            }
+
+            var baseUri = ResolveServerBaseUri();
+            using var httpClient = CreateStreamingHttpClient();
+            var buffer = new byte[StreamChunkSizeBytes];
+            long offset = 0;
+
+            await using var fileStream = File.OpenRead(remotePath);
+            while (true)
+            {
+                var bytesRead = await fileStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                if (bytesRead <= 0)
+                {
+                    break;
+                }
+
+                var sep = uploadChunkUrl.Contains('?') ? "&" : "?";
+                var relative = $"{uploadChunkUrl}{sep}offset={offset}&token={Uri.EscapeDataString(uploadToken ?? string.Empty)}";
+                var requestUri = new Uri(baseUri, relative);
+
+                Exception? lastError = null;
+                var sent = false;
+
+                for (var attempt = 1; attempt <= MaxStreamChunkRetries; attempt++)
+                {
+                    try
+                    {
+                        using var content = new ByteArrayContent(buffer, 0, bytesRead);
+                        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+
+                        using var response = await httpClient.PutAsync(requestUri, content, ct);
+                        response.EnsureSuccessStatusCode();
+                        sent = true;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (attempt < MaxStreamChunkRetries)
+                    {
+                        lastError = ex;
+                        _logger.LogWarning(
+                            ex,
+                            "Falha transitória ao enviar chunk (offset={Offset}, tentativa {Attempt}/{Max}) do arquivo '{FileName}'.",
+                            offset,
+                            attempt,
+                            MaxStreamChunkRetries,
+                            fileName);
+                        await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex;
+                    }
+                }
+
+                if (!sent)
+                {
+                    throw new IOException($"Falha ao enviar chunk no offset {offset} após {MaxStreamChunkRetries} tentativas.", lastError);
+                }
+
+                offset += bytesRead;
+            }
+
+            _logger.LogInformation(
+                "Streaming de download concluído na sessão {SessionId}: {RemotePath} ({Bytes} bytes).",
+                sessionId,
+                remotePath,
+                offset);
+
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileName,
+                    remotePath,
+                    true,
+                    "Arquivo pronto para download."),
+                ct);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileName,
+                    remotePath,
+                    false,
+                    "Acesso negado ao arquivo solicitado."),
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erro no streaming de envio do arquivo '{RemotePath}' na sessão {SessionId}.", remotePath, sessionId);
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Download",
+                    fileName,
+                    remotePath,
+                    false,
+                    $"Falha no download: {ex.Message}"),
+                ct);
+        }
+    }
+
+    private async Task HandleStreamFileFromServerAsync(
+        HubConnection connection,
+        Guid sessionId,
+        string transferId,
+        string fileName,
+        string remoteDirectory,
+        string downloadUrl,
+        CancellationToken ct)
+    {
+        var safeName = Path.GetFileName(fileName ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Upload",
+                    fileName ?? string.Empty,
+                    null,
+                    false,
+                    "Nome de arquivo inválido."),
+                ct);
+            return;
+        }
+
+        string? partPath = null;
+        try
+        {
+            var targetDir = ResolveDefaultDownloadDirectory(remoteDirectory);
+            Directory.CreateDirectory(targetDir);
+
+            var finalPath = Path.Combine(targetDir, safeName);
+            partPath = Path.Combine(targetDir, $".{safeName}.{transferId}.part");
+
+            var baseUri = ResolveServerBaseUri();
+            var requestUri = new Uri(baseUri, downloadUrl);
+            using var httpClient = CreateStreamingHttpClient();
+
+            using var response = await httpClient.GetAsync(requestUri, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+
+            await using (var remoteStream = await response.Content.ReadAsStreamAsync(ct))
+            await using (var fileStream = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, StreamChunkSizeBytes, useAsync: true))
+            {
+                await remoteStream.CopyToAsync(fileStream, StreamChunkSizeBytes, ct);
+                await fileStream.FlushAsync(ct);
+            }
+
+            File.Move(partPath, finalPath, overwrite: true);
+            partPath = null;
+
+            _logger.LogInformation(
+                "Streaming de upload concluído na sessão {SessionId}: {FinalPath}.",
+                sessionId,
+                finalPath);
+
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Upload",
+                    safeName,
+                    finalPath,
+                    true,
+                    "Arquivo salvo com sucesso."),
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erro no streaming de recebimento do arquivo '{FileName}' (TransferId={TransferId}).", safeName, transferId);
+            if (!string.IsNullOrWhiteSpace(partPath))
+            {
+                try
+                {
+                    if (File.Exists(partPath))
+                    {
+                        File.Delete(partPath);
+                    }
+                }
+                catch
+                {
+                    // Ignora falha ao remover arquivo parcial
+                }
+            }
+
+            await SendTransferResultAsync(
+                connection,
+                new RemoteFileTransferResultDto(
+                    sessionId,
+                    transferId,
+                    "Upload",
+                    safeName,
+                    null,
+                    false,
+                    $"Falha ao salvar arquivo: {ex.Message}"),
+                ct);
+        }
+    }
+
+    private Uri ResolveServerBaseUri()
+    {
+        var rawUrl = !string.IsNullOrWhiteSpace(_activeIdentity?.ServerUrl)
+            ? _activeIdentity.ServerUrl
+            : _options.Value.ServerUrl;
+
+        if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl.TrimEnd('/'), UriKind.Absolute, out var baseUri))
+        {
+            throw new InvalidOperationException($"ServerUrl inválida para streaming de arquivo: '{rawUrl}'.");
+        }
+
+        return baseUri;
+    }
+
+    private HttpClient CreateStreamingHttpClient()
+    {
+        var handler = new HttpClientHandler();
+        if (_options.Value.AllowInsecureTlsForLocalDev)
+        {
+            handler.ServerCertificateCustomValidationCallback = (req, _, _, errors) =>
+            {
+                if (errors == SslPolicyErrors.None)
+                {
+                    return true;
+                }
+
+                return req.RequestUri is not null && req.RequestUri.IsLoopback;
+            };
+        }
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(30)
+        };
+
+        if (_activeIdentity is not null)
+        {
+            client.DefaultRequestHeaders.Add(AgentIdHeader, _activeIdentity.DeviceId.ToString("D"));
+            client.DefaultRequestHeaders.Add(AgentCredentialHeader, _activeIdentity.Credential);
+        }
+
+        return client;
+    }
+
+    private static async Task SendTransferResultAsync(
+        HubConnection connection,
+        RemoteFileTransferResultDto result,
+        CancellationToken ct)
+    {
+        if (connection.State == HubConnectionState.Connected)
+        {
+            await connection.InvokeAsync("SendFileTransferResult", result, ct);
+        }
+    }
+
+    private static string ResolveDefaultDownloadDirectory(string? remoteDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(remoteDirectory))
+        {
+            return Path.GetFullPath(remoteDirectory.Trim());
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(userProfile) ||
+            userProfile.Contains("systemprofile", StringComparison.OrdinalIgnoreCase))
+        {
+            return @"C:\Users\Public\Downloads";
+        }
+
+        return Path.Combine(userProfile, "Downloads");
+    }
+
+    private static string TryGetParentPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Directory.GetParent(path)?.FullName ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private void CleanupPendingUpload(string transferId)
+    {
+        if (_pendingUploads.TryRemove(transferId, out var upload))
+        {
+            upload.DisposeAndDeletePart();
+        }
+    }
+
+    private void CleanupAllPendingUploads()
+    {
+        foreach (var transferId in _pendingUploads.Keys.ToArray())
+        {
+            CleanupPendingUpload(transferId);
+        }
+    }
+
+    private sealed class PendingUpload
+    {
+        public PendingUpload(string partPath, string finalPath, FileStream stream)
+        {
+            PartPath = partPath;
+            FinalPath = finalPath;
+            Stream = stream;
+        }
+
+        public string PartPath { get; }
+        public string FinalPath { get; }
+        public FileStream Stream { get; }
+
+        public void DisposeAndDeletePart()
+        {
+            try
+            {
+                Stream.Dispose();
+            }
+            catch
+            {
+                // Ignora
+            }
+
+            try
+            {
+                if (File.Exists(PartPath))
+                {
+                    File.Delete(PartPath);
+                }
+            }
+            catch
+            {
+                // Ignora
+            }
+        }
     }
 
     private void StartCaptureSession(

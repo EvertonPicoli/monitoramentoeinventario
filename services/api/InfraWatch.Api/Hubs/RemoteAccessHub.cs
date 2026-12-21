@@ -297,6 +297,118 @@ public sealed class RemoteAccessHub(
         await Clients.Client(session.AgentConnectionId).SendAsync("UpdateCaptureSettings", sessionId, sanitized);
     }
 
+    public async Task RequestFileList(Guid sessionId, string? path)
+    {
+        if (!registry.TryGetSession(sessionId, out var session) || session is null)
+            return;
+
+        if (!string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            return;
+
+        await Clients.Client(session.AgentConnectionId).SendAsync("ListFiles", sessionId, path ?? "");
+    }
+
+    public async Task UploadFileChunk(RemoteFileChunkDto chunk)
+    {
+        if (chunk is null)
+            return;
+
+        if (!registry.TryGetSession(chunk.SessionId, out var session) || session is null)
+            return;
+
+        if (!string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            return;
+
+        if (chunk.ChunkIndex == 0)
+        {
+            logger.LogInformation(
+                "Iniciando envio de arquivo na sessão remota {SessionId}: TransferId={TransferId}, FileName={FileName}, TotalSizeBytes={TotalSizeBytes}, TotalChunks={TotalChunks}.",
+                chunk.SessionId, chunk.TransferId, chunk.FileName, chunk.TotalSizeBytes, chunk.TotalChunks);
+        }
+
+        await Clients.Client(session.AgentConnectionId).SendAsync("ReceiveFileChunk", chunk);
+    }
+
+    public async Task RequestFileDownload(Guid sessionId, string remotePath, string transferId)
+    {
+        if (string.IsNullOrWhiteSpace(remotePath) || string.IsNullOrWhiteSpace(transferId))
+            return;
+
+        if (!registry.TryGetSession(sessionId, out var session) || session is null)
+            return;
+
+        if (!string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            return;
+
+        logger.LogInformation(
+            "Solicitação de download de arquivo na sessão remota {SessionId}: TransferId={TransferId}, RemotePath={RemotePath}.",
+            sessionId, transferId, remotePath);
+
+        await Clients.Client(session.AgentConnectionId).SendAsync("SendFileToViewer", sessionId, remotePath, transferId);
+    }
+
+    public async Task SendFileList(RemoteFileListResponseDto response)
+    {
+        if (response is null || !TryGetAgentDeviceId(out var agentDeviceId))
+            return;
+
+        if (!registry.TryGetSession(response.SessionId, out var session) || session is null)
+            return;
+
+        if (session.DeviceId != agentDeviceId ||
+            !string.Equals(session.AgentConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        await Clients.Client(session.TechnicianConnectionId).SendAsync("ReceiveFileList", response);
+    }
+
+    public async Task SendFileChunkToViewer(RemoteFileChunkDto chunk)
+    {
+        if (chunk is null || !TryGetAgentDeviceId(out var agentDeviceId))
+            return;
+
+        if (!registry.TryGetSession(chunk.SessionId, out var session) || session is null)
+            return;
+
+        if (session.DeviceId != agentDeviceId ||
+            !string.Equals(session.AgentConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (chunk.ChunkIndex == 0)
+        {
+            logger.LogInformation(
+                "Iniciando recebimento de arquivo do agente na sessão remota {SessionId}: TransferId={TransferId}, FileName={FileName}, TotalSizeBytes={TotalSizeBytes}, TotalChunks={TotalChunks}.",
+                chunk.SessionId, chunk.TransferId, chunk.FileName, chunk.TotalSizeBytes, chunk.TotalChunks);
+        }
+
+        await Clients.Client(session.TechnicianConnectionId).SendAsync("ReceiveFileChunkFromAgent", chunk);
+    }
+
+    public async Task SendFileTransferResult(RemoteFileTransferResultDto result)
+    {
+        if (result is null || !TryGetAgentDeviceId(out var agentDeviceId))
+            return;
+
+        if (!registry.TryGetSession(result.SessionId, out var session) || session is null)
+            return;
+
+        if (session.DeviceId != agentDeviceId ||
+            !string.Equals(session.AgentConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        logger.LogInformation(
+            "Transferência de arquivo finalizada na sessão remota {SessionId}: TransferId={TransferId}, Direction={Direction}, FileName={FileName}, Success={Success}, RemotePath={RemotePath}.",
+            result.SessionId, result.TransferId, result.Direction, result.FileName, result.Success, result.RemotePath);
+
+        await Clients.Client(session.TechnicianConnectionId).SendAsync("ReceiveFileTransferResult", result);
+    }
+
     public async Task EndSession(Guid sessionId, string? reason = null)
     {
         if (!registry.TryGetSession(sessionId, out var existing) || existing is null)
@@ -400,6 +512,56 @@ public sealed class RemoteAccessHub(
         {
             logger.LogError(ex, "Erro ao persistir encerramento da sessão remota {SessionId}.", session.SessionId);
         }
+    }
+
+    public async Task RequestStreamDownload(
+        Guid sessionId,
+        string remotePath,
+        string transferId,
+        string uploadChunkUrl,
+        string uploadToken)
+    {
+        if (!IsUser())
+            throw new HubException("Apenas usuários autenticados podem solicitar transferência em streaming.");
+
+        if (!registry.TryGetSession(sessionId, out var session) || session is null)
+            throw new HubException("Sessão remota não encontrada.");
+
+        if (!string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            throw new HubException("Você não pertence a esta sessão remota.");
+
+        await Clients.Client(session.AgentConnectionId).SendAsync(
+            "StreamFileToServer",
+            sessionId,
+            remotePath,
+            transferId,
+            uploadChunkUrl,
+            uploadToken);
+    }
+
+    public async Task NotifyStreamUploadReady(
+        Guid sessionId,
+        string transferId,
+        string fileName,
+        string remoteDirectory,
+        string downloadUrl)
+    {
+        if (!IsUser())
+            throw new HubException("Apenas usuários autenticados podem notificar upload em streaming.");
+
+        if (!registry.TryGetSession(sessionId, out var session) || session is null)
+            throw new HubException("Sessão remota não encontrada.");
+
+        if (!string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            throw new HubException("Você não pertence a esta sessão remota.");
+
+        await Clients.Client(session.AgentConnectionId).SendAsync(
+            "StreamFileFromServer",
+            sessionId,
+            transferId,
+            fileName,
+            remoteDirectory,
+            downloadUrl);
     }
 
     private async Task NotifyPeerSafeAsync(string connectionId, string method, params object[] args)

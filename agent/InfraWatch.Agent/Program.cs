@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using InfraWatch.Agent.Collectors.Backup;
 using InfraWatch.Agent.Collectors.Events;
 using InfraWatch.Agent.Collectors.Inventory;
+using InfraWatch.Agent.Collectors.Processes;
 using InfraWatch.Agent.Collectors.Security;
 using InfraWatch.Agent.Collectors.Sensors;
 using InfraWatch.Agent.Collectors.Server;
@@ -94,6 +95,7 @@ public static class Program
         builder.Services.AddSingleton<IServerRoleCollector, WindowsServerRoleCollector>();
         builder.Services.AddSingleton<IBackupAdapter, IperiusBackupAdapter>();
         builder.Services.AddSingleton<IDiskHealthCollector, WindowsDiskHealthCollector>();
+        builder.Services.AddSingleton<IProcessCollector, WindowsProcessCollector>();
 
         // Storage SQLite, Credenciais DPAPI e Status Público
         builder.Services.AddSingleton<IAgentStorage, SqliteOfflineQueue>();

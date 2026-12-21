@@ -245,6 +245,10 @@ export interface Company {
   departmentsCount?: number;
   devicesCount?: number;
   createdAtUtc?: string;
+  usbStorageBlocked?: boolean;
+  usbUnlockDurationMinutes?: number;
+  hasUsbPassword?: boolean;
+  usbPolicyUpdatedAtUtc?: string | null;
 }
 
 export interface EnrollmentTokenResponse {
@@ -1253,4 +1257,140 @@ export interface AiProviderConfigRequest {
   endpoint?: string | null;
   model?: string | null;
   apiKey?: string | null;
+}
+
+// ============================================================================
+// Processos em Execução (Gerenciador de Tarefas Corporativo)
+// ============================================================================
+
+export interface RunningProcessItem {
+  pid: number;
+  name: string;
+  windowTitle?: string | null;
+  executablePath?: string | null;
+  executableSha256?: string | null;
+  cpuPercent: number;
+  workingSetBytes: number;
+  privateMemoryBytes: number;
+  threadCount: number;
+  handleCount: number;
+  priorityClass?: string | null;
+  startedAtUtc?: string | null;
+  responding: boolean;
+  parentPid?: number | null;
+  commandLine?: string | null;
+  userName?: string | null;
+  companyName?: string | null;
+  fileDescription?: string | null;
+  fileVersion?: string | null;
+  isSigned?: boolean | null;
+  signerName?: string | null;
+  ioReadBytes?: number | null;
+  ioWriteBytes?: number | null;
+}
+
+export interface NetworkConnectionItem {
+  protocol: string;
+  localAddress: string;
+  localPort: number;
+  remoteAddress?: string | null;
+  remotePort?: number | null;
+  state: string;
+  pid: number;
+  processName: string;
+  executablePath?: string | null;
+}
+
+export type VirusTotalVerdict =
+  | 'Clean'
+  | 'Suspicious'
+  | 'Malicious'
+  | 'NotFound'
+  | 'NoHash'
+  | 'Error';
+
+export interface ProcessVirusScanItem {
+  pid: number;
+  processName: string;
+  executablePath?: string | null;
+  sha256?: string | null;
+  verdict: VirusTotalVerdict;
+  maliciousCount: number;
+  suspiciousCount: number;
+  harmlessCount: number;
+  undetectedCount: number;
+  totalEngines: number;
+  threatLabel?: string | null;
+  virusTotalUrl?: string | null;
+  fromCache?: boolean;
+  scannedAtUtc?: string;
+  message?: string | null;
+  name?: string;
+}
+
+export interface DeviceVirusScanResult {
+  deviceId: string;
+  deviceHostname?: string | null;
+  scannedAtUtc: string;
+  apiConfigured: boolean;
+  totalProcessesAnalyzed: number;
+  totalUniqueHashes: number;
+  maliciousCount: number;
+  suspiciousCount: number;
+  cleanCount: number;
+  unknownCount: number;
+  skippedNoHashCount: number;
+  rateLimited: boolean;
+  notice?: string | null;
+  items: ProcessVirusScanItem[];
+}
+
+export interface VirusTotalConfigStatus {
+  configured: boolean;
+  maskedKey?: string | null;
+  source?: string | null;
+}
+
+export interface DeviceProcessSnapshot {
+  deviceId: string;
+  deviceHostname: string;
+  deviceDisplayName?: string | null;
+  collectedAtUtc: string;
+  totalProcessCount: number;
+  totalCpuPercent: number;
+  totalMemoryBytes: number;
+  processes: RunningProcessItem[];
+  connections?: NetworkConnectionItem[];
+}
+
+export interface ProcessDeviceSummary {
+  deviceId: string;
+  companyId: string;
+  deviceHostname: string;
+  deviceDisplayName?: string | null;
+  totalProcessCount: number;
+  totalCpuPercent: number;
+  totalMemoryBytes: number;
+  collectedAtUtc: string;
+}
+
+export interface EventAiAnalysisResult {
+  eventId: string;
+  usedExternalAi: boolean;
+  provider: string;
+  summary: string;
+  probableRootCause: string;
+  impactAssessment: string;
+  resolutionSteps: string[];
+  preventionTips: string[];
+  notice?: string | null;
+  analyzedAtUtc: string;
+}
+
+export interface AiConfigStatus {
+  configured: boolean;
+  provider: string;
+  model?: string | null;
+  maskedKey?: string | null;
+  source?: string;
 }

@@ -30,6 +30,22 @@ internal static class Program
         {
             if (args.Any(a => string.Equals(a, "--open-chat", StringComparison.OrdinalIgnoreCase)))
             {
+                if (!args.Any(a => string.Equals(a, "--confirmed", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ApplicationConfiguration.Initialize();
+                    var confirm = MessageBox.Show(
+                        "Deseja realmente abrir um chamado?",
+                        "Abrir Chamado — Suporte TI",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2);
+
+                    if (confirm != DialogResult.Yes)
+                    {
+                        return 0;
+                    }
+                }
+
                 return RunSupportChatWindow();
             }
 
@@ -54,6 +70,18 @@ internal static class Program
 
     internal static void LaunchSupportChatWindow()
     {
+        var confirm = MessageBox.Show(
+            "Deseja realmente abrir um chamado?",
+            "Abrir Chamado — Suporte TI",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2);
+
+        if (confirm != DialogResult.Yes)
+        {
+            return;
+        }
+
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath))
         {
@@ -65,7 +93,7 @@ internal static class Program
             Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = "--open-chat",
+                Arguments = "--open-chat --confirmed",
                 UseShellExecute = true
             });
         }

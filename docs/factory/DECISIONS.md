@@ -72,3 +72,26 @@
 - **Consequências:**
   - Redução drástica de falsos positivos operacionais.
   - Histórico auditável completo de upgrades, substituições por defeito e alterações não autorizadas (`HardwareChangeReason` + `HardwareChangeStatus`).
+
+
+## Checklist Obrigatório de Versão e Build do Agente Windows (`InfraWatchAgent.msi`)
+
+Sempre que a versão do Agente Windows for alterada (ex.: `1.0.36`), **TODOS os 5 arquivos** abaixo devem ser atualizados juntos antes de compilar:
+
+1. `agent/InfraWatch.Agent/appsettings.json` (`"AgentVersion"`)
+2. `agent/InfraWatch.Agent.Core/Configuration/AgentOptions.cs` (`AgentVersion`)
+3. `agent/InfraWatch.Agent.Installer/Package.wxs` (`Version="x.y.z.0"`)
+4. `agent/InfraWatch.Agent/InfraWatch.Agent.csproj` (`<Version>`)
+5. `agent/InfraWatch.Agent.Tray/InfraWatch.Agent.Tray.csproj` (`<Version>`)
+
+**Regra crítica de publicação e build WiX:**
+O `InfraWatch.Agent.Installer.wixproj` lê `$(AgentPublishDir)` = `agent\InfraWatch.Agent\bin\publish\win-x64` (e **NÃO** a pasta padrão `bin\Release\net8.0-windows\win-x64\publish\`). Portanto, sempre publique usando `-o "agent/InfraWatch.Agent/bin/publish/win-x64"` e force o rebuild limpo do MSI:
+
+```powershell
+dotnet publish "agent/InfraWatch.Agent/InfraWatch.Agent.csproj" -c Release -r win-x64 --no-restore -o "agent/InfraWatch.Agent/bin/publish/win-x64"
+dotnet publish "agent/InfraWatch.Agent.Tray/InfraWatch.Agent.Tray.csproj" -c Release -r win-x64 --no-restore -o "agent/InfraWatch.Agent/bin/publish/win-x64"
+Remove-Item "agent/InfraWatch.Agent.Installer/bin/Release/InfraWatchAgent.msi" -Force -ErrorAction SilentlyContinue
+dotnet build "agent/InfraWatch.Agent.Installer/InfraWatch.Agent.Installer.wixproj" -c Release --no-restore --no-incremental
+```
+
+Sempre validar `LastWriteTime` e `Length` de `InfraWatchAgent.msi` e das DLLs em `bin/publish/win-x64` antes de entregar.

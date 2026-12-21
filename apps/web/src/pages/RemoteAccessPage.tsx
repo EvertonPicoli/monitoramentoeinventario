@@ -11,8 +11,17 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowUp,
+  CheckCircle2,
+  Download,
+  FileText,
+  Folder,
+  FolderOpen,
   Gauge,
+  HardDrive,
+  Home,
   Keyboard,
+  Loader2,
   Maximize2,
   Minimize2,
   Monitor,
@@ -20,11 +29,13 @@ import {
   RefreshCw,
   Sliders,
   Terminal,
+  Upload,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { api, getAccessToken, getApiBaseUrl } from '@/lib/api';
-import { cn } from '@/lib/format';
+import { cn, formatBytes, formatDateTime } from '@/lib/format';
 import type {
   DeviceDetail,
   DeviceDetailEnvelope,
@@ -74,14 +85,123 @@ const INITIAL_SETTINGS: RemoteStreamSettings = {
   monitorIndex: 0,
 };
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
+const STREAM_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB
+
+interface RemoteFileInitResponse {
+  transferId: string;
+  chunkUploadUrl: string;
+  downloadUrl: string;
+  downloadToken: string;
+}
+
+interface RemoteFileStatusResponse {
+  transferId: string;
+  status: string;
+  bytesReceived: number;
+  totalSizeBytes: number;
+  errorMessage?: string | null;
+}
+
+interface UploadProgressState {
+  fileName: string;
+  percent: number;
+  bytesSent: number;
+  totalBytes: number;
+  speedMBps: number;
+}
+
+interface DownloadProgressState {
+  fileName: string;
+  percent: number;
+  bytesReceived: number;
+  totalBytes: number;
+}
+
+function resolveApiUrl(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const base = getApiBaseUrl().replace(/\/+$/, '');
+  const path = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return `${base}${path}`;
+}
+
+interface RemoteFileEntry {
+  name: string;
+  fullPath: string;
+  isDirectory: boolean;
+  isDrive?: boolean;
+  sizeBytes: number;
+  lastModifiedUtc?: string | null;
+}
+
+interface RemoteFileListPayload {
+  sessionId?: string;
+  currentPath?: string;
+  parentPath?: string | null;
+  entries?: RemoteFileEntry[];
+  error?: string | null;
+}
+
+interface RemoteFileChunkPayload {
+  sessionId?: string;
+  transferId?: string;
+  fileName?: string;
+  chunkIndex: number;
+  totalChunks: number;
+  dataBase64?: string;
+  fileSize?: number;
+}
+
+interface RemoteFileTransferResultPayload {
+  sessionId?: string;
+  transferId?: string;
+  success: boolean;
+  message?: string | null;
+  fileName?: string | null;
+  direction?: string | null;
+}
+
+interface ActiveDownloadState {
+  fileName: string;
+  chunks: Uint8Array[];
+  totalChunks: number;
+  receivedCount: number;
+  fileSize: number;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
   const binary = window.atob(base64);
   const length = binary.length;
   const bytes = new Uint8Array(length);
   for (let i = 0; i < length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new Blob([bytes], { type: mimeType });
+  return bytes;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return window.btoa(binary);
+}
+
+function getParentDirectoryPath(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, '');
+  if (!normalized) return '';
+  // Raiz de unidade Windows, ex: "C:"
+  if (/^[a-zA-Z]:$/.test(normalized)) return '';
+  const lastSep = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
+  if (lastSep < 0) return '';
+  const parent = normalized.slice(0, lastSep);
+  if (/^[a-zA-Z]:$/.test(parent)) return `${parent}\\`;
+  return parent;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  return new Blob([base64ToUint8Array(base64)], { type: mimeType });
 }
 
 function mapMouseButton(button: number): RemoteMouseButton {
@@ -162,6 +282,24 @@ export function RemoteAccessPage() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isCanvasFocused, setIsCanvasFocused] = useState<boolean>(false);
 
+  // Estado do painel de Transferência de Arquivos
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const currentPathRef = useRef<string>('');
+  const activeDownloadsRef = useRef<Map<string, ActiveDownloadState>>(new Map());
+  const [isFilesOpen, setIsFilesOpen] = useState<boolean>(false);
+  const [currentPath, setCurrentPath] = useState<string>('');
+  const [parentPath, setParentPath] = useState<string | null>(null);
+  const [fileEntries, setFileEntries] = useState<RemoteFileEntry[]>([]);
+  const [isLoadingFiles, setIsLoadingFiles] = useState<boolean>(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [transferBanner, setTransferBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const downloadPollTimerRef = useRef<number | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState | null>(null);
+
   // Busca dados básicos do equipamento para cabeçalho e fallback (chave isolada para não conflitar com DeviceDetailEnvelope)
   const deviceQuery = useQuery({
     queryKey: ['remote-device-info', id],
@@ -203,6 +341,10 @@ export function RemoteAccessPage() {
       if (readyBitmapRef.current) {
         readyBitmapRef.current.bitmap.close();
         readyBitmapRef.current = null;
+      }
+      if (downloadPollTimerRef.current !== null) {
+        window.clearInterval(downloadPollTimerRef.current);
+        downloadPollTimerRef.current = null;
       }
       pendingFrameRef.current = null;
     };
@@ -499,6 +641,136 @@ export function RemoteAccessPage() {
       }
     );
 
+    // Eventos de Transferência de Arquivos (Listagem, Download em chunks e Resultado)
+    connection.on(
+      'ReceiveFileList',
+      (arg1: string | RemoteFileListPayload, arg2?: RemoteFileListPayload) => {
+        if (cancelled) return;
+        const payload = (typeof arg1 === 'object' && arg1 !== null ? arg1 : arg2) ?? {};
+        setIsLoadingFiles(false);
+        if (payload.error) {
+          setFilesError(payload.error);
+          return;
+        }
+        const nextPath = payload.currentPath ?? '';
+        currentPathRef.current = nextPath;
+        setCurrentPath(nextPath);
+        setParentPath(
+          payload.parentPath !== undefined
+            ? payload.parentPath
+            : nextPath
+              ? getParentDirectoryPath(nextPath)
+              : null
+        );
+        setFileEntries(Array.isArray(payload.entries) ? payload.entries : []);
+        setFilesError(null);
+      }
+    );
+
+    connection.on(
+      'ReceiveFileChunkFromAgent',
+      (arg1: string | RemoteFileChunkPayload, arg2?: RemoteFileChunkPayload) => {
+        if (cancelled) return;
+        const chunk = (typeof arg1 === 'object' && arg1 !== null ? arg1 : arg2) as
+          | RemoteFileChunkPayload
+          | undefined;
+        if (!chunk || !chunk.transferId || !chunk.dataBase64) return;
+
+        const { transferId, chunkIndex, totalChunks, dataBase64 } = chunk;
+        const safeTotal = Math.max(1, totalChunks || 1);
+        let state = activeDownloadsRef.current.get(transferId);
+        if (!state) {
+          state = {
+            fileName: chunk.fileName || 'arquivo-remoto',
+            chunks: new Array<Uint8Array>(safeTotal),
+            totalChunks: safeTotal,
+            receivedCount: 0,
+            fileSize: chunk.fileSize || 0,
+          };
+          activeDownloadsRef.current.set(transferId, state);
+        }
+
+        const decoded = base64ToUint8Array(dataBase64);
+        if (!state.chunks[chunkIndex]) {
+          state.receivedCount += 1;
+        }
+        state.chunks[chunkIndex] = decoded;
+
+        const percent = Math.min(100, Math.round((state.receivedCount / state.totalChunks) * 100));
+        setDownloadProgress({
+          fileName: state.fileName,
+          percent,
+          bytesReceived: Math.round((state.receivedCount / state.totalChunks) * (state.fileSize || 0)),
+          totalBytes: state.fileSize || 0,
+        });
+
+        if (chunkIndex === safeTotal - 1 || state.receivedCount >= state.totalChunks) {
+          const orderedChunks = state.chunks.filter(Boolean) as BlobPart[];
+          const blob = new Blob(orderedChunks, { type: 'application/octet-stream' });
+          const objectUrl = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = objectUrl;
+          link.download = state.fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+          activeDownloadsRef.current.delete(transferId);
+          setDownloadProgress(null);
+          setTransferBanner({
+            type: 'success',
+            message: `Arquivo "${state.fileName}" baixado com sucesso.`,
+          });
+        }
+      }
+    );
+
+    connection.on(
+      'ReceiveFileTransferResult',
+      (
+        arg1: string | RemoteFileTransferResultPayload,
+        arg2?: RemoteFileTransferResultPayload
+      ) => {
+        if (cancelled) return;
+        const result = (typeof arg1 === 'object' && arg1 !== null ? arg1 : arg2) as
+          | RemoteFileTransferResultPayload
+          | undefined;
+        if (!result) return;
+
+        if (result.success) {
+          setTransferBanner({
+            type: 'success',
+            message: result.message || 'Transferência de arquivo concluída com sucesso.',
+          });
+          setUploadProgress(null);
+          const conn = connectionRef.current;
+          const activeSessionId = sessionIdRef.current;
+          if (
+            conn &&
+            activeSessionId &&
+            conn.state === HubConnectionState.Connected &&
+            result.direction?.toLowerCase() !== 'download'
+          ) {
+            setIsLoadingFiles(true);
+            void conn.invoke('RequestFileList', activeSessionId, currentPathRef.current).catch(() => {
+              setIsLoadingFiles(false);
+            });
+          }
+        } else {
+          setUploadProgress(null);
+          if (result.transferId) {
+            activeDownloadsRef.current.delete(result.transferId);
+            setDownloadProgress(null);
+          }
+          setTransferBanner({
+            type: 'error',
+            message: result.message || 'Falha na transferência de arquivo.',
+          });
+        }
+      }
+    );
+
     connection.onreconnecting(() => {
       if (cancelled) return;
       setConnectionState('connecting');
@@ -733,6 +1005,274 @@ export function RemoteAccessPage() {
       }
     } catch {
       // ignora restrição de fullscreen do navegador
+    }
+  };
+
+  // Solicita listagem de pastas/unidades do computador remoto
+  const requestFileList = useCallback((targetPath: string) => {
+    const conn = connectionRef.current;
+    const sessionId = sessionIdRef.current;
+    if (!conn || !sessionId || conn.state !== HubConnectionState.Connected) {
+      setFilesError('Sessão remota não está conectada.');
+      return;
+    }
+    setIsLoadingFiles(true);
+    setFilesError(null);
+    void conn.invoke('RequestFileList', sessionId, targetPath).catch((err: unknown) => {
+      setIsLoadingFiles(false);
+      setFilesError(
+        err instanceof Error ? err.message : 'Não foi possível listar os arquivos remotos.'
+      );
+    });
+  }, []);
+
+  const handleToggleFilesPanel = () => {
+    setIsFilesOpen((prev) => {
+      const next = !prev;
+      if (next && connectionState === 'connected') {
+        requestFileList(currentPathRef.current);
+      }
+      return next;
+    });
+  };
+
+  const handleDownloadFile = async (entry: RemoteFileEntry) => {
+    const conn = connectionRef.current;
+    const sessionId = sessionIdRef.current;
+    if (!conn || !sessionId || conn.state !== HubConnectionState.Connected) {
+      setTransferBanner({ type: 'error', message: 'Sessão remota desconectada.' });
+      return;
+    }
+    if (!id) {
+      setTransferBanner({ type: 'error', message: 'Identificador do equipamento inválido.' });
+      return;
+    }
+
+    if (downloadPollTimerRef.current !== null) {
+      window.clearInterval(downloadPollTimerRef.current);
+      downloadPollTimerRef.current = null;
+    }
+
+    setTransferBanner(null);
+    setDownloadProgress({
+      fileName: entry.name,
+      percent: 0,
+      bytesReceived: 0,
+      totalBytes: entry.sizeBytes || 0,
+    });
+
+    try {
+      const init = await api.post<RemoteFileInitResponse>('/api/v1/remote-files/init', {
+        deviceId: id,
+        fileName: entry.name,
+        remoteDirectory: currentPathRef.current,
+        totalSizeBytes: entry.sizeBytes,
+        direction: 'Download',
+      });
+
+      const { transferId, chunkUploadUrl, downloadUrl, downloadToken } = init;
+      await conn.invoke(
+        'RequestStreamDownload',
+        sessionId,
+        entry.fullPath,
+        transferId,
+        chunkUploadUrl,
+        downloadToken
+      );
+
+      const apiUrl = getApiBaseUrl().replace(/\/+$/, '');
+      const statusUrl = resolveApiUrl(
+        `/api/v1/remote-files/${encodeURIComponent(transferId)}/status?token=${encodeURIComponent(downloadToken)}`
+      );
+
+      downloadPollTimerRef.current = window.setInterval(() => {
+        void (async () => {
+          try {
+            const resp = await fetch(statusUrl, {
+              headers: {
+                Authorization: `Bearer ${getAccessToken() ?? ''}`,
+              },
+            });
+            if (!resp.ok) {
+              throw new Error(`Falha ao consultar status (${resp.status}).`);
+            }
+            const status = (await resp.json()) as RemoteFileStatusResponse;
+            const totalBytes = status.totalSizeBytes || entry.sizeBytes || 0;
+            const bytesReceived = status.bytesReceived || 0;
+            const percent =
+              totalBytes > 0 ? Math.min(100, Math.round((bytesReceived / totalBytes) * 100)) : 0;
+
+            setDownloadProgress({
+              fileName: entry.name,
+              percent,
+              bytesReceived,
+              totalBytes,
+            });
+
+            if (status.status === 'Ready') {
+              if (downloadPollTimerRef.current !== null) {
+                window.clearInterval(downloadPollTimerRef.current);
+                downloadPollTimerRef.current = null;
+              }
+              const href = /^https?:\/\//i.test(downloadUrl)
+                ? downloadUrl
+                : `${apiUrl}${downloadUrl.startsWith('/') ? downloadUrl : `/${downloadUrl}`}`;
+              const a = document.createElement('a');
+              a.href = href;
+              a.download = entry.name;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+
+              setDownloadProgress(null);
+              setTransferBanner({
+                type: 'success',
+                message: `Download de "${entry.name}" iniciado no navegador.`,
+              });
+            } else if (status.status === 'Failed' || status.status === 'Error') {
+              if (downloadPollTimerRef.current !== null) {
+                window.clearInterval(downloadPollTimerRef.current);
+                downloadPollTimerRef.current = null;
+              }
+              setDownloadProgress(null);
+              setTransferBanner({
+                type: 'error',
+                message: status.errorMessage || `Falha ao preparar o arquivo "${entry.name}".`,
+              });
+            }
+          } catch (pollErr) {
+            if (downloadPollTimerRef.current !== null) {
+              window.clearInterval(downloadPollTimerRef.current);
+              downloadPollTimerRef.current = null;
+            }
+            setDownloadProgress(null);
+            setTransferBanner({
+              type: 'error',
+              message:
+                pollErr instanceof Error
+                  ? pollErr.message
+                  : 'Erro ao acompanhar o progresso do download.',
+            });
+          }
+        })();
+      }, 1500);
+    } catch (err) {
+      if (downloadPollTimerRef.current !== null) {
+        window.clearInterval(downloadPollTimerRef.current);
+        downloadPollTimerRef.current = null;
+      }
+      setDownloadProgress(null);
+      setTransferBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Erro ao solicitar download do arquivo.',
+      });
+    }
+  };
+
+  const handleUploadFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const conn = connectionRef.current;
+    const sessionId = sessionIdRef.current;
+    if (!conn || !sessionId || conn.state !== HubConnectionState.Connected) {
+      setTransferBanner({ type: 'error', message: 'Sessão remota desconectada.' });
+      return;
+    }
+
+    if (!id) {
+      setTransferBanner({ type: 'error', message: 'Identificador do equipamento inválido.' });
+      return;
+    }
+
+    const destinationDir = currentPathRef.current;
+    if (!destinationDir) {
+      setTransferBanner({
+        type: 'error',
+        message: 'Abra uma unidade ou pasta remota antes de enviar um arquivo.',
+      });
+      return;
+    }
+
+    setTransferBanner(null);
+    setUploadProgress({
+      fileName: file.name,
+      percent: 0,
+      bytesSent: 0,
+      totalBytes: file.size,
+      speedMBps: 0,
+    });
+
+    const startTime = performance.now();
+
+    try {
+      const init = await api.post<RemoteFileInitResponse>('/api/v1/remote-files/init', {
+        deviceId: id,
+        fileName: file.name,
+        remoteDirectory: destinationDir,
+        totalSizeBytes: file.size,
+        direction: 'Upload',
+      });
+
+      const { transferId, chunkUploadUrl, downloadUrl, downloadToken } = init;
+      const baseChunkUrl = resolveApiUrl(chunkUploadUrl);
+      const separator = baseChunkUrl.includes('?') ? '&' : '?';
+
+      let offset = 0;
+      while (offset < file.size || (file.size === 0 && offset === 0)) {
+        const end = Math.min(file.size, offset + STREAM_CHUNK_SIZE);
+        const chunk = file.slice(offset, end);
+        const url = `${baseChunkUrl}${separator}offset=${offset}&token=${encodeURIComponent(downloadToken)}`;
+
+        const resp = await fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: chunk,
+        });
+
+        if (!resp.ok) {
+          throw new Error(`Falha ao enviar bloco binário (HTTP ${resp.status}).`);
+        }
+
+        offset = end;
+        const elapsedSec = Math.max(0.001, (performance.now() - startTime) / 1000);
+        const speedMBps = offset / (1024 * 1024) / elapsedSec;
+        const percent =
+          file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+
+        setUploadProgress({
+          fileName: file.name,
+          percent,
+          bytesSent: offset,
+          totalBytes: file.size,
+          speedMBps,
+        });
+
+        if (file.size === 0) break;
+      }
+
+      await conn.invoke(
+        'NotifyStreamUploadReady',
+        sessionId,
+        transferId,
+        file.name,
+        destinationDir,
+        downloadUrl
+      );
+
+      setUploadProgress(null);
+      setTransferBanner({
+        type: 'success',
+        message: `Arquivo "${file.name}" enviado. O agente está gravando no PC remoto.`,
+      });
+      requestFileList(destinationDir);
+    } catch (err) {
+      setUploadProgress(null);
+      setTransferBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Erro ao enviar o arquivo para o PC remoto.',
+      });
     }
   };
 
@@ -1031,6 +1571,23 @@ export function RemoteAccessPage() {
             </button>
           </div>
 
+          {/* Arquivos (Transferência de Arquivos sem desconectar) */}
+          <button
+            type="button"
+            disabled={connectionState !== 'connected'}
+            onClick={handleToggleFilesPanel}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40',
+              isFilesOpen
+                ? 'border-brand-500/60 bg-brand-600/20 text-brand-200'
+                : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-slate-600 hover:bg-slate-700'
+            )}
+            title="Transferência de arquivos (enviar e baixar)"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Arquivos</span>
+          </button>
+
           {/* Tela Cheia */}
           <button
             type="button"
@@ -1237,6 +1794,244 @@ export function RemoteAccessPage() {
                 : 'Clique na tela para capturar teclado'}
             </span>
           </div>
+        )}
+
+        {/* Painel lateral de Transferência de Arquivos (sobreposto sem desconectar a tela remota) */}
+        {isFilesOpen && (
+          <aside
+            aria-label="Transferência de arquivos remotos"
+            onKeyDown={(e) => e.stopPropagation()}
+            onKeyUp={(e) => e.stopPropagation()}
+            className="absolute inset-y-0 right-0 z-30 flex w-full max-w-md flex-col border-l border-slate-800 bg-slate-900/98 shadow-2xl backdrop-blur"
+          >
+            {/* Cabeçalho do Painel */}
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-brand-400" />
+                <h2 className="text-sm font-semibold text-white">Arquivos Remotos</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFilesOpen(false)}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                title="Fechar painel de arquivos"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Barra de Navegação */}
+            <div className="flex flex-col gap-2 border-b border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => requestFileList('')}
+                  disabled={isLoadingFiles}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+                  title="Início (Unidades)"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                  <span>Unidades</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    requestFileList(parentPath ?? getParentDirectoryPath(currentPath))
+                  }
+                  disabled={isLoadingFiles || !currentPath}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+                  title="Subir (..)"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                  <span>..</span>
+                </button>
+                <div
+                  className="min-w-0 flex-1 truncate rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-300"
+                  title={currentPath || 'Este Computador (Unidades)'}
+                >
+                  {currentPath || 'Unidades do Computador'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestFileList(currentPath)}
+                  disabled={isLoadingFiles}
+                  className="rounded-md border border-slate-700 bg-slate-800 p-1.5 text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+                  title="Atualizar"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', isLoadingFiles && 'animate-spin')} />
+                </button>
+              </div>
+
+              {/* Botão Enviar Arquivo */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => void handleUploadFileSelected(e)}
+              />
+              <button
+                type="button"
+                disabled={connectionState !== 'connected' || Boolean(uploadProgress) || !currentPath}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Enviar Arquivo para este PC</span>
+              </button>
+            </div>
+
+            {/* Banner de sucesso/erro */}
+            {transferBanner && (
+              <div
+                className={cn(
+                  'mx-3 mt-3 flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
+                  transferBanner.type === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-red-500/40 bg-red-500/10 text-red-300'
+                )}
+              >
+                <div className="flex items-start gap-2">
+                  {transferBanner.type === 'success' ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="leading-snug">{transferBanner.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTransferBanner(null)}
+                  className="text-current opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Barra de Progresso de Upload */}
+            {uploadProgress && (
+              <div className="mx-3 mt-3 rounded-lg border border-brand-500/30 bg-brand-500/10 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2 text-brand-200">
+                  <span className="truncate font-medium">Enviando: {uploadProgress.fileName}</span>
+                  <span className="font-mono tabular-nums">{uploadProgress.percent}%</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-brand-200/80">
+                  <span className="tabular-nums">
+                    {formatBytes(uploadProgress.bytesSent)} / {formatBytes(uploadProgress.totalBytes)}
+                  </span>
+                  <span className="tabular-nums">
+                    {uploadProgress.speedMBps.toFixed(1)} MB/s
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-brand-500 transition-all duration-150"
+                    style={{ width: `${uploadProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Barra de Progresso de Download */}
+            {downloadProgress && (
+              <div className="mx-3 mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2 text-emerald-200">
+                  <span className="truncate font-medium">Baixando: {downloadProgress.fileName}</span>
+                  <span className="font-mono tabular-nums">{downloadProgress.percent}%</span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] text-emerald-200/80 tabular-nums">
+                  {formatBytes(downloadProgress.bytesReceived)} / {formatBytes(downloadProgress.totalBytes)}
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
+                    style={{ width: `${downloadProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Listagem de Pastas e Arquivos */}
+            <div className="flex-1 overflow-y-auto p-3">
+              {isLoadingFiles ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin text-brand-400" />
+                  <span>Carregando arquivos remotos...</span>
+                </div>
+              ) : filesError ? (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                  {filesError}
+                </div>
+              ) : fileEntries.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-slate-500">
+                  <FolderOpen className="h-6 w-6 opacity-50" />
+                  <span>Pasta vazia ou nenhum item encontrado.</span>
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-800/70 rounded-lg border border-slate-800 bg-slate-950/50">
+                  {fileEntries.map((entry) => {
+                    if (entry.isDirectory) {
+                      return (
+                        <li key={entry.fullPath}>
+                          <button
+                            type="button"
+                            onClick={() => requestFileList(entry.fullPath)}
+                            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-xs transition hover:bg-slate-800/70"
+                          >
+                            {entry.isDrive ? (
+                              <HardDrive className="h-4 w-4 shrink-0 text-brand-400" />
+                            ) : (
+                              <Folder className="h-4 w-4 shrink-0 text-amber-400" />
+                            )}
+                            <span className="min-w-0 flex-1 truncate font-medium text-slate-200">
+                              {entry.name}
+                            </span>
+                            {entry.lastModifiedUtc && (
+                              <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                                {formatDateTime(entry.lastModifiedUtc)}
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      );
+                    }
+
+                    return (
+                      <li
+                        key={entry.fullPath}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs transition hover:bg-slate-800/40"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-slate-200" title={entry.name}>
+                              {entry.name}
+                            </p>
+                            <p className="font-mono text-[10px] text-slate-500">
+                              {formatBytes(entry.sizeBytes)}
+                              {entry.lastModifiedUtc
+                                ? ` · ${formatDateTime(entry.lastModifiedUtc)}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadFile(entry)}
+                          disabled={Boolean(downloadProgress)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-brand-500/60 hover:bg-brand-600 hover:text-white disabled:opacity-40"
+                          title={`Baixar ${entry.name}`}
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>Baixar</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </aside>
         )}
       </main>
     </div>

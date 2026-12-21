@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,6 +14,7 @@ import {
   Filter,
   HardDrive,
   Info,
+  Loader2,
   Monitor,
   MonitorPlay,
   RefreshCw,
@@ -22,20 +23,29 @@ import {
   Search,
   ServerCrash,
   ShieldAlert,
+  Sparkles,
   Stethoscope,
   Wrench,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { cn, formatDateTime, formatRelativeTime } from '@/lib/format';
+import { cn, DEVICE_STATUS_LABEL, formatDateTime, formatRelativeTime } from '@/lib/format';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { Modal } from '@/components/ui/Modal';
 import { SemanticBadge } from '@/components/ui/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
+import {
+  CompanySelectorGrid,
+  HierarchyBreadcrumb,
+  type CompanyCardItem,
+} from '@/components/hierarchy/CompanySelectorGrid';
 import type {
+  Company,
   DeviceEventItem,
+  DeviceStatus,
   DeviceSummary,
+  EventAiAnalysisResult,
   EventAnalysisResponse,
   EventFailurePattern,
   RecordAiFeedbackRequest,
@@ -179,11 +189,29 @@ function parseSearchTerm(rawSearch: string): {
   return { apiSearch: trimmed };
 }
 
+const STATUS_DOT_CLASS: Record<DeviceStatus, string> = {
+  Online: 'bg-emerald-500',
+  Warning: 'bg-amber-500',
+  Critical: 'bg-red-500',
+  PendingApproval: 'bg-sky-500',
+  Offline: 'bg-slate-400',
+};
+
+type DeviceEventWithCompany = DeviceEventItem & { companyId?: string | null };
+
+function isCriticalOrCrashEvent(ev: DeviceEventItem): boolean {
+  const sev = normalizeSeverity(ev.severity, ev.level);
+  if (sev === 'Critical') return true;
+  const cat = (ev.category || '').trim().toLowerCase();
+  return cat === 'crash' || cat === 'bsod';
+}
+
 export function EventsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { selectedCompanyId } = useAuth();
 
+  const [activeCompanyId, setActiveCompanyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [deviceId, setDeviceId] = useState('');
   const [severity, setSeverity] = useState('');
@@ -192,6 +220,39 @@ export function EventsPage() {
   const [period, setPeriod] = useState<EventPeriod>('all');
   const [selectedEvent, setSelectedEvent] = useState<DeviceEventItem | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
+
+  // Estado — Análise com IA sob demanda por evento
+  const [aiAnalysisByEvent, setAiAnalysisByEvent] = useState<Record<string, EventAiAnalysisResult>>({});
+  const [aiLoadingByEvent, setAiLoadingByEvent] = useState<Record<string, boolean>>({});
+  const [aiErrorByEvent, setAiErrorByEvent] = useState<Record<string, string | null>>({});
+  const [aiExpandedByEvent, setAiExpandedByEvent] = useState<Record<string, boolean>>({});
+
+  const handleAnalyzeEventWithAi = async (ev: DeviceEventItem) => {
+    const existing = aiAnalysisByEvent[ev.id];
+    if (existing) {
+      setAiExpandedByEvent((prev) => ({ ...prev, [ev.id]: !prev[ev.id] }));
+      return;
+    }
+
+    setAiLoadingByEvent((prev) => ({ ...prev, [ev.id]: true }));
+    setAiErrorByEvent((prev) => ({ ...prev, [ev.id]: null }));
+
+    try {
+      const result = await api.post<EventAiAnalysisResult>(`/api/v1/events/${ev.id}/analyze-ai`);
+      setAiAnalysisByEvent((prev) => ({ ...prev, [ev.id]: result }));
+      setAiExpandedByEvent((prev) => ({ ...prev, [ev.id]: true }));
+    } catch (err) {
+      setAiErrorByEvent((prev) => ({
+        ...prev,
+        [ev.id]:
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível analisar este evento com IA no momento.',
+      }));
+    } finally {
+      setAiLoadingByEvent((prev) => ({ ...prev, [ev.id]: false }));
+    }
+  };
 
   // Estado — Feedback para a IA Própria no modal do evento
   const [showSolutionForm, setShowSolutionForm] = useState(false);
@@ -213,38 +274,69 @@ export function EventsPage() {
 
   const parsedSearch = useMemo(() => parseSearchTerm(search), [search]);
 
-  // Lista de equipamentos para o seletor de filtro
+  // Empresas para seleção hierárquica (Nível 1)
+  const companiesQuery = useQuery({
+    queryKey: ['events-companies', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<Company[] | { items: Company[] }>('/api/v1/companies');
+      const list = Array.isArray(res) ? res : res?.items ?? [];
+      return selectedCompanyId ? list.filter((c) => c.id === selectedCompanyId) : list;
+    },
+    staleTime: 60_000,
+  });
+
+  // Lista de equipamentos (Nível 1 + Faixa de Computadores e seletor no Nível 2)
   const devicesQuery = useQuery({
     queryKey: ['events-devices-filter', selectedCompanyId],
     queryFn: async () => {
       const res = await api.get<DeviceSummary[] | { items: DeviceSummary[] }>('/api/v1/devices', {
         companyId: selectedCompanyId || undefined,
-        pageSize: 200,
+        pageSize: 500,
       });
       const list = Array.isArray(res) ? res : res?.items ?? [];
-      return [...list].sort((a, b) => (a.hostname || '').localeCompare(b.hostname || ''));
+      return [...list].sort((a, b) =>
+        (a.displayName || a.hostname || '').localeCompare(b.displayName || b.hostname || '', 'pt-BR')
+      );
     },
     staleTime: 60_000,
   });
 
-  // Análise consolidada & padrões recorrentes
+  // Visão consolidada de eventos para cards das empresas (Nível 1) e contagem por computador
+  const overviewEventsQuery = useQuery({
+    queryKey: ['events-overview', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<DeviceEventWithCompany[] | { items: DeviceEventWithCompany[] }>(
+        '/api/v1/events',
+        {
+          companyId: selectedCompanyId || undefined,
+          period: 'all',
+          take: 500,
+        }
+      );
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    refetchInterval: 30_000,
+  });
+
+  // Análise consolidada & padrões recorrentes (Nível 2)
   const analysisQuery = useQuery({
-    queryKey: ['events-analysis', selectedCompanyId, deviceId, period],
+    queryKey: ['events-analysis', activeCompanyId, deviceId, period],
     queryFn: async () => {
       return api.get<EventAnalysisResponse>('/api/v1/events/analysis', {
-        companyId: selectedCompanyId || undefined,
+        companyId: activeCompanyId || undefined,
         deviceId: deviceId || undefined,
         period,
       });
     },
     refetchInterval: 30_000,
+    enabled: Boolean(activeCompanyId),
   });
 
-  // Lista detalhada de eventos
+  // Lista detalhada de eventos (Nível 2)
   const eventsQuery = useQuery({
     queryKey: [
       'events',
-      selectedCompanyId,
+      activeCompanyId,
       deviceId,
       severity,
       category,
@@ -254,7 +346,7 @@ export function EventsPage() {
     ],
     queryFn: async () => {
       const res = await api.get<DeviceEventItem[] | { items: DeviceEventItem[] }>('/api/v1/events', {
-        companyId: selectedCompanyId || undefined,
+        companyId: activeCompanyId || undefined,
         deviceId: deviceId || undefined,
         severity: severity || undefined,
         category: category || undefined,
@@ -266,7 +358,150 @@ export function EventsPage() {
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     refetchInterval: 30_000,
+    enabled: Boolean(activeCompanyId),
   });
+
+  const companies = companiesQuery.data ?? [];
+  const allDevices = devicesQuery.data ?? [];
+  const overviewEvents = overviewEventsQuery.data ?? [];
+
+  const deviceById = useMemo(() => new Map(allDevices.map((d) => [d.id, d])), [allDevices]);
+
+  const companyByName = useMemo(
+    () => new Map(companies.map((c) => [c.name.trim().toLowerCase(), c.id])),
+    [companies]
+  );
+
+  // Agrupamento de equipamentos e eventos por empresa
+  const groupedByCompany = useMemo(() => {
+    const devicesMap = new Map<string, DeviceSummary[]>();
+    const eventsMap = new Map<string, DeviceEventWithCompany[]>();
+
+    for (const dev of allDevices) {
+      if (!dev.companyId) continue;
+      const list = devicesMap.get(dev.companyId);
+      if (list) list.push(dev);
+      else devicesMap.set(dev.companyId, [dev]);
+    }
+
+    for (const ev of overviewEvents) {
+      let compId: string | null = ev.companyId ?? null;
+      if (!compId && ev.deviceId) {
+        compId = deviceById.get(ev.deviceId)?.companyId ?? null;
+      }
+      if (!compId && ev.companyName) {
+        compId = companyByName.get(ev.companyName.trim().toLowerCase()) ?? null;
+      }
+      if (!compId) continue;
+
+      const list = eventsMap.get(compId);
+      if (list) list.push(ev);
+      else eventsMap.set(compId, [ev]);
+    }
+
+    return { devicesMap, eventsMap };
+  }, [allDevices, overviewEvents, deviceById, companyByName]);
+
+  // Cards das empresas (Nível 1)
+  const companyCards = useMemo<CompanyCardItem[]>(() => {
+    const items = companies.map((company) => {
+      const compDevices = groupedByCompany.devicesMap.get(company.id) ?? [];
+      const compEvents = groupedByCompany.eventsMap.get(company.id) ?? [];
+      const criticalOrCrash = compEvents.filter(isCriticalOrCrashEvent).length;
+      const onlineCount = compDevices.filter((d) => d.status === 'Online').length;
+      const affectedCount = new Set(compEvents.map((e) => e.deviceId)).size;
+
+      let badgeText: string | null = null;
+      let badgeTone: CompanyCardItem['badgeTone'] = 'info';
+      if (criticalOrCrash > 0) {
+        badgeText = `${criticalOrCrash} ${criticalOrCrash === 1 ? 'crítico' : 'críticos'}`;
+        badgeTone = 'danger';
+      } else if (compEvents.length > 0) {
+        badgeText = `${compEvents.length} ${compEvents.length === 1 ? 'evento' : 'eventos'}`;
+        badgeTone = 'info';
+      }
+
+      return {
+        sortCritical: criticalOrCrash,
+        sortTotal: compEvents.length,
+        card: {
+          id: company.id,
+          name: company.name,
+          legalName: company.legalName,
+          taxId: company.taxId,
+          badgeText,
+          badgeTone,
+          footerHint: `${onlineCount} online · ${affectedCount} ${affectedCount === 1 ? 'equip. com eventos' : 'equip. com eventos'}`,
+          metrics: [
+            {
+              label: 'Computadores',
+              value: compDevices.length,
+              tone: 'default' as const,
+            },
+            {
+              label: 'Eventos',
+              value: compEvents.length,
+              tone: compEvents.length > 0 ? ('default' as const) : ('muted' as const),
+            },
+            {
+              label: 'Críticos / Crashes',
+              value: criticalOrCrash,
+              tone: criticalOrCrash > 0 ? ('danger' as const) : ('muted' as const),
+            },
+          ],
+        },
+      };
+    });
+
+    items.sort((a, b) => {
+      if (b.sortCritical !== a.sortCritical) return b.sortCritical - a.sortCritical;
+      if (b.sortTotal !== a.sortTotal) return b.sortTotal - a.sortTotal;
+      return a.card.name.localeCompare(b.card.name, 'pt-BR');
+    });
+
+    return items.map((i) => i.card);
+  }, [companies, groupedByCompany]);
+
+  const activeCompany = useMemo(
+    () => (activeCompanyId ? companies.find((c) => c.id === activeCompanyId) ?? null : null),
+    [companies, activeCompanyId]
+  );
+
+  // Equipamentos da empresa ativa com contagem de eventos/críticos (Nível 2)
+  const companyDevicesWithCounts = useMemo(() => {
+    if (!activeCompanyId) return [];
+    const compDevices = groupedByCompany.devicesMap.get(activeCompanyId) ?? [];
+    const compEvents = groupedByCompany.eventsMap.get(activeCompanyId) ?? [];
+
+    const totalByDevice = new Map<string, number>();
+    const criticalByDevice = new Map<string, number>();
+
+    for (const ev of compEvents) {
+      totalByDevice.set(ev.deviceId, (totalByDevice.get(ev.deviceId) ?? 0) + 1);
+      if (isCriticalOrCrashEvent(ev)) {
+        criticalByDevice.set(ev.deviceId, (criticalByDevice.get(ev.deviceId) ?? 0) + 1);
+      }
+    }
+
+    return [...compDevices]
+      .map((dev) => ({
+        device: dev,
+        totalEvents: totalByDevice.get(dev.id) ?? 0,
+        criticalEvents: criticalByDevice.get(dev.id) ?? 0,
+      }))
+      .sort((a, b) => {
+        if (b.criticalEvents !== a.criticalEvents) return b.criticalEvents - a.criticalEvents;
+        if (b.totalEvents !== a.totalEvents) return b.totalEvents - a.totalEvents;
+        const nameA = a.device.displayName || a.device.hostname || '';
+        const nameB = b.device.displayName || b.device.hostname || '';
+        return nameA.localeCompare(nameB, 'pt-BR');
+      });
+  }, [activeCompanyId, groupedByCompany]);
+
+  const companyOverviewEventsCount = useMemo(
+    () => (activeCompanyId ? (groupedByCompany.eventsMap.get(activeCompanyId)?.length ?? 0) : 0),
+    [activeCompanyId, groupedByCompany]
+  );
 
   const rawEvents = eventsQuery.data ?? [];
 
@@ -289,7 +524,10 @@ export function EventsPage() {
     });
   }, [rawEvents, parsedSearch]);
 
-  const devices = devicesQuery.data ?? [];
+  const devices = useMemo(
+    () => companyDevicesWithCounts.map((item) => item.device),
+    [companyDevicesWithCounts]
+  );
   const analysis = analysisQuery.data;
   const summary = analysis?.summary;
   const patterns = analysis?.topFailurePatterns ?? [];
@@ -313,10 +551,44 @@ export function EventsPage() {
     search.trim() || deviceId || severity || category || channel || period !== 'all'
   );
 
-  const isRefreshing = eventsQuery.isFetching || analysisQuery.isFetching;
+  const isRefreshing = activeCompanyId
+    ? eventsQuery.isFetching || analysisQuery.isFetching || overviewEventsQuery.isFetching
+    : companiesQuery.isFetching || devicesQuery.isFetching || overviewEventsQuery.isFetching;
 
   const handleRefresh = () => {
-    void Promise.all([eventsQuery.refetch(), analysisQuery.refetch()]);
+    if (activeCompanyId) {
+      void Promise.all([
+        eventsQuery.refetch(),
+        analysisQuery.refetch(),
+        overviewEventsQuery.refetch(),
+      ]);
+    } else {
+      void Promise.all([
+        companiesQuery.refetch(),
+        devicesQuery.refetch(),
+        overviewEventsQuery.refetch(),
+      ]);
+    }
+  };
+
+  const handleSelectCompany = (companyId: string) => {
+    setActiveCompanyId(companyId);
+    setDeviceId('');
+    setSearch('');
+    setSeverity('');
+    setCategory('');
+    setChannel('');
+    setPeriod('all');
+  };
+
+  const handleBackToCompanies = () => {
+    setActiveCompanyId(null);
+    setDeviceId('');
+    setSearch('');
+    setSeverity('');
+    setCategory('');
+    setChannel('');
+    setPeriod('all');
   };
 
   const handleClearFilters = () => {
@@ -451,6 +723,10 @@ export function EventsPage() {
     ? normalizeSeverity(selectedEvent.severity, selectedEvent.level)
     : 'Info';
 
+  const isLoadingLevel1 =
+    companiesQuery.isLoading || devicesQuery.isLoading || overviewEventsQuery.isLoading;
+  const level1Error = companiesQuery.error || devicesQuery.error || overviewEventsQuery.error;
+
   return (
     <div className="space-y-5">
       {/* Cabeçalho */}
@@ -460,7 +736,7 @@ export function EventsPage() {
             Eventos &amp; Análise de Falhas
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Central de eventos do Windows Event Log com diagnóstico automático de crashes, falhas de hardware, disco, serviços e aplicativos.
+            Central de eventos do Windows Event Log por empresa e computador, com diagnóstico automático de crashes, falhas de hardware, disco, serviços e aplicativos.
           </p>
         </div>
 
@@ -475,7 +751,145 @@ export function EventsPage() {
         </button>
       </div>
 
-      {/* 4 KPI Cards de Avaliação de Falhas */}
+      {activeCompanyId === null ? (
+        /* Nível 1: Seleção de Empresa */
+        isLoadingLevel1 ? (
+          <LoadingState message="Carregando empresas, equipamentos e eventos..." />
+        ) : level1Error ? (
+          <ErrorState error={level1Error} onRetry={handleRefresh} />
+        ) : (
+          <CompanySelectorGrid
+            companies={companyCards}
+            onSelectCompany={handleSelectCompany}
+            searchPlaceholder="Buscar empresa por nome, razão social ou CNPJ..."
+            emptyTitle="Nenhuma empresa encontrada"
+            emptyDescription="Cadastre uma empresa ou ajuste o filtro de busca para inspecionar eventos e falhas."
+            actionLabel="Ver computadores e eventos"
+          />
+        )
+      ) : (
+        /* Nível 2: Computadores & Eventos/Falhas da Empresa */
+        <>
+          <HierarchyBreadcrumb
+            crumbs={[
+              { label: 'Eventos & Falhas', onClick: handleBackToCompanies },
+              { label: activeCompany?.name ?? 'Empresa selecionada' },
+            ]}
+            backLabel="Voltar às Empresas"
+            onBack={handleBackToCompanies}
+            rightSlot={
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {companyDevicesWithCounts.length}{' '}
+                {companyDevicesWithCounts.length === 1 ? 'computador' : 'computadores'} ·{' '}
+                {companyOverviewEventsCount}{' '}
+                {companyOverviewEventsCount === 1 ? 'evento' : 'eventos'}
+              </span>
+            }
+          />
+
+          {/* Faixa de Computadores da Empresa */}
+          <section className="iw-card p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Monitor className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+                  Computadores da Empresa
+                </h2>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Clique em um computador para filtrar a análise automática e os eventos
+              </span>
+            </div>
+
+            <div className="flex gap-2.5 overflow-x-auto pb-1">
+              {/* Card: Todos os Computadores */}
+              <button
+                type="button"
+                onClick={() => setDeviceId('')}
+                className={cn(
+                  'flex min-w-[190px] shrink-0 flex-col justify-between rounded-xl border p-3 text-left transition',
+                  deviceId === ''
+                    ? 'border-brand-500 bg-brand-50/60 ring-2 ring-brand-500/20 dark:border-brand-400 dark:bg-brand-950/30'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-brand-300 hover:bg-white dark:border-slate-800 dark:bg-slate-800/40 dark:hover:border-brand-700'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                    Todos os Computadores
+                  </span>
+                  <span className="rounded-full bg-slate-200 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700 tabular-nums dark:bg-slate-700 dark:text-slate-200">
+                    {companyOverviewEventsCount}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {companyDevicesWithCounts.length}{' '}
+                  {companyDevicesWithCounts.length === 1 ? 'equipamento' : 'equipamentos'}
+                </p>
+              </button>
+
+              {companyDevicesWithCounts.map(({ device, totalEvents, criticalEvents }) => {
+                const isSelected = deviceId === device.id;
+                const label = device.displayName || device.hostname;
+                return (
+                  <button
+                    key={device.id}
+                    type="button"
+                    onClick={() => setDeviceId(isSelected ? '' : device.id)}
+                    className={cn(
+                      'flex min-w-[200px] max-w-[240px] shrink-0 flex-col justify-between rounded-xl border p-3 text-left transition',
+                      isSelected
+                        ? 'border-brand-500 bg-brand-50/60 ring-2 ring-brand-500/20 dark:border-brand-400 dark:bg-brand-950/30'
+                        : 'border-slate-200 bg-white hover:border-brand-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'h-2 w-2 shrink-0 rounded-full',
+                            STATUS_DOT_CLASS[device.status] ?? 'bg-slate-400'
+                          )}
+                          title={DEVICE_STATUS_LABEL[device.status] || device.status}
+                        />
+                        <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                          {label}
+                        </span>
+                      </div>
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums',
+                          criticalEvents > 0
+                            ? 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300'
+                            : totalEvents > 0
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        )}
+                        title={`${totalEvents} eventos · ${criticalEvents} críticos/crashes`}
+                      >
+                        {totalEvents}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="truncate">
+                        {DEVICE_STATUS_LABEL[device.status] || device.status}
+                      </span>
+                      {criticalEvents > 0 ? (
+                        <span className="shrink-0 font-semibold text-red-600 tabular-nums dark:text-red-400">
+                          {criticalEvents} {criticalEvents === 1 ? 'crítico' : 'críticos'}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 tabular-nums">
+                          {totalEvents === 0 ? 'Sem falhas' : 'Normal'}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 4 KPI Cards de Avaliação de Falhas */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           title="Total de Eventos"
@@ -807,6 +1221,7 @@ export function EventsPage() {
                 <th className="px-4 py-3">Canal / Categoria</th>
                 <th className="px-4 py-3">Origem / Event ID</th>
                 <th className="px-4 py-3">Avaliação / Mensagem</th>
+                <th className="px-4 py-3 text-right">Análise IA</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -814,78 +1229,246 @@ export function EventsPage() {
                 const deviceLabel = ev.deviceHostname || ev.deviceName || ev.deviceId;
                 const channelLabel = ev.channel || ev.logName || '—';
                 const heading = ev.analysisTitle || ev.title;
+                const aiResult = aiAnalysisByEvent[ev.id];
+                const isAiLoading = Boolean(aiLoadingByEvent[ev.id]);
+                const aiError = aiErrorByEvent[ev.id];
+                const isAiExpanded = Boolean(aiExpandedByEvent[ev.id]);
 
                 return (
-                  <tr
-                    key={ev.id}
-                    onClick={() => openModal(ev)}
-                    className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/50"
-                  >
-                    <td className="px-4 py-3 align-top whitespace-nowrap">
-                      <div className="text-xs font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                        {formatDateTime(ev.occurredAtUtc)}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {formatRelativeTime(ev.occurredAtUtc)}
-                      </div>
-                    </td>
+                  <Fragment key={ev.id}>
+                    <tr
+                      onClick={() => openModal(ev)}
+                      className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/50"
+                    >
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <div className="text-xs font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                          {formatDateTime(ev.occurredAtUtc)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatRelativeTime(ev.occurredAtUtc)}
+                        </div>
+                      </td>
 
-                    <td className="px-4 py-3 align-top whitespace-nowrap">
-                      <Link
-                        to={`/devices/${ev.deviceId}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-brand-700 hover:underline dark:text-brand-400"
-                      >
-                        <Monitor className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                        <span>{deviceLabel}</span>
-                      </Link>
-                    </td>
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <Link
+                          to={`/devices/${ev.deviceId}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-brand-700 hover:underline dark:text-brand-400"
+                        >
+                          <Monitor className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span>{deviceLabel}</span>
+                        </Link>
+                      </td>
 
-                    <td className="px-4 py-3 align-top whitespace-nowrap">
-                      <EventSeverityBadge severity={ev.severity} level={ev.level} />
-                    </td>
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <EventSeverityBadge severity={ev.severity} level={ev.level} />
+                      </td>
 
-                    <td className="px-4 py-3 align-top whitespace-nowrap">
-                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                        {channelLabel}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {formatCategoryLabel(ev.category)}
-                      </div>
-                    </td>
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {channelLabel}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatCategoryLabel(ev.category)}
+                        </div>
+                      </td>
 
-                    <td className="px-4 py-3 align-top">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {ev.source}
-                          {ev.eventCode !== undefined && ev.eventCode !== null
-                            ? ` #${ev.eventCode}`
-                            : ''}
-                        </span>
-                        {ev.occurrenceCount && ev.occurrenceCount > 1 && (
-                          <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 tabular-nums dark:bg-slate-700 dark:text-slate-200">
-                            {ev.occurrenceCount}x
+                      <td className="px-4 py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {ev.source}
+                            {ev.eventCode !== undefined && ev.eventCode !== null
+                              ? ` #${ev.eventCode}`
+                              : ''}
                           </span>
-                        )}
-                      </div>
-                    </td>
+                          {ev.occurrenceCount && ev.occurrenceCount > 1 && (
+                            <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 tabular-nums dark:bg-slate-700 dark:text-slate-200">
+                              {ev.occurrenceCount}x
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                    <td className="max-w-md px-4 py-3 align-top">
-                      {heading && (
-                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                          {heading}
+                      <td className="max-w-md px-4 py-3 align-top">
+                        {heading && (
+                          <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                            {heading}
+                          </p>
+                        )}
+                        <p className="mt-0.5 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+                          {ev.message}
                         </p>
-                      )}
-                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
-                        {ev.message}
-                      </p>
-                    </td>
-                  </tr>
+                      </td>
+
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={isAiLoading}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleAnalyzeEventWithAi(ev);
+                          }}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-60',
+                            aiResult && isAiExpanded
+                              ? 'border-brand-500 bg-brand-600 text-white hover:bg-brand-700'
+                              : 'border-brand-200 bg-brand-50/70 text-brand-700 hover:border-brand-300 hover:bg-brand-100/80 dark:border-brand-800/80 dark:bg-brand-950/40 dark:text-brand-300 dark:hover:bg-brand-900/50'
+                          )}
+                        >
+                          {isAiLoading ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>Analisando com IA...</span>
+                            </>
+                          ) : aiResult ? (
+                            <>
+                              <Sparkles className="h-3.5 w-3.5" />
+                              <span>{isAiExpanded ? 'Ocultar IA' : 'Ver Análise IA'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-3.5 w-3.5" />
+                              <span>Analisar com IA</span>
+                            </>
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+
+                    {aiError && (
+                      <tr className="bg-red-50/50 dark:bg-red-950/20">
+                        <td colSpan={7} className="px-4 py-3">
+                          <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300">
+                            <div className="flex items-center gap-2">
+                              <AlertTriangle className="h-4 w-4 shrink-0" />
+                              <span>{aiError}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAiErrorByEvent((prev) => ({ ...prev, [ev.id]: null }))
+                              }
+                              className="rounded p-1 text-red-700 hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-900/40"
+                              aria-label="Fechar erro"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+
+                    {aiResult && isAiExpanded && (
+                      <tr className="bg-slate-50/80 dark:bg-slate-900/70">
+                        <td colSpan={7} className="px-4 py-4">
+                          <div className="rounded-xl border border-brand-200/80 bg-white p-4 shadow-sm dark:border-brand-900/60 dark:bg-slate-900">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400">
+                                  <Sparkles className="h-4 w-4" />
+                                </div>
+                                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-900 dark:text-white">
+                                  Análise Inteligente do Evento
+                                </h3>
+                                <span className="rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-[11px] font-semibold text-brand-700 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300">
+                                  {aiResult.provider}
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAiExpandedByEvent((prev) => ({ ...prev, [ev.id]: false }))
+                                }
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                <span>Recolher</span>
+                              </button>
+                            </div>
+
+                            <div className="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-3">
+                              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
+                                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  Resumo do Problema
+                                </h4>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+                                  {aiResult.summary}
+                                </p>
+                              </div>
+
+                              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
+                                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  Causa Raiz Provável
+                                </h4>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+                                  {aiResult.probableRootCause}
+                                </p>
+                              </div>
+
+                              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
+                                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  Impacto
+                                </h4>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+                                  {aiResult.impactAssessment}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+                              {aiResult.resolutionSteps.length > 0 && (
+                                <div className="rounded-lg border border-slate-200/80 p-3.5 dark:border-slate-800">
+                                  <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+                                    Como Resolver (Passo a Passo)
+                                  </h4>
+                                  <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                                    {aiResult.resolutionSteps.map((step, idx) => (
+                                      <li key={idx}>{step}</li>
+                                    ))}
+                                  </ol>
+                                </div>
+                              )}
+
+                              {aiResult.preventionTips.length > 0 && (
+                                <div className="rounded-lg border border-slate-200/80 p-3.5 dark:border-slate-800">
+                                  <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+                                    Prevenção
+                                  </h4>
+                                  <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                                    {aiResult.preventionTips.map((tip, idx) => (
+                                      <li key={idx}>{tip}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+
+                            {aiResult.notice && (
+                              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                                <span>{aiResult.notice}</span>
+                                {!aiResult.usedExternalAi && (
+                                  <Link
+                                    to="/settings"
+                                    className="shrink-0 font-semibold text-brand-700 hover:underline dark:text-brand-400"
+                                  >
+                                    Configurar IA →
+                                  </Link>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>
           </table>
         </div>
+      )}
+        </>
       )}
 
       {/* Modal de Detalhe do Evento */}

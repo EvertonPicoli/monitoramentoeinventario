@@ -36,13 +36,14 @@ export function EChart({ option, height = 280, className }: EChartProps) {
     if (!chartRef.current) return;
     chartRef.current.setOption(
       {
+        animation: false,
         backgroundColor: 'transparent',
         textStyle: {
           fontFamily: 'Inter, system-ui, sans-serif',
         },
         ...option,
       },
-      { notMerge: true }
+      { notMerge: false, lazyUpdate: true }
     );
   }, [option, theme]);
 

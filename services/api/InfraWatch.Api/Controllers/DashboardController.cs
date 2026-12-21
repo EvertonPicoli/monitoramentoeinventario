@@ -33,6 +33,22 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
         var deviceHostMap = devices.ToDictionary(d => d.Id, d => d.Hostname);
         var deviceDisplayMap = devices.ToDictionary(d => d.Id, d => d.DisplayName);
 
+        var now = DateTimeOffset.UtcNow;
+        var offlineThreshold = now.AddSeconds(-90);
+        var staleChanged = false;
+        foreach (var d in devices)
+        {
+            if (d.Status != DeviceStatus.Offline && (!d.LastSeenAtUtc.HasValue || d.LastSeenAtUtc.Value < offlineThreshold))
+            {
+                d.Status = DeviceStatus.Offline;
+                staleChanged = true;
+            }
+        }
+        if (staleChanged)
+        {
+            await db.SaveChangesAsync(ct);
+        }
+
         var totalDevices = devices.Count;
         var onlineDevices = devices.Count(d => d.Status == DeviceStatus.Online);
         var offlineDevices = devices.Count(d => d.Status == DeviceStatus.Offline);
@@ -72,7 +88,6 @@ public sealed class DashboardController(InfraWatchDbContext db, ITenantContext t
                 })
                 .ToListAsync(ct)).Cast<object>().ToList();
 
-        var now = DateTimeOffset.UtcNow;
         var expiringWarranties = deviceIds.Count == 0
             ? 0
             : await db.WarrantyRecords

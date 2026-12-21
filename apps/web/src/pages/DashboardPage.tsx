@@ -1,48 +1,89 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type * as echarts from 'echarts';
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   Bell,
+  Building2,
   CheckCircle2,
-  ClipboardCheck,
-  FileCheck2,
+  ChevronsDownUp,
+  ChevronsUpDown,
   GitCompareArrows,
   HardDrive,
   Headset,
+  HeartPulse,
   Lock,
   Monitor,
   RefreshCw,
-  RotateCcw,
-  Server,
+  Search,
   ShieldAlert,
-  Stethoscope,
   User,
-  WifiOff,
-  XCircle,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { cn, formatBytes, formatDateTime, formatPercent, formatRelativeTime, healthScoreColor } from '@/lib/format';
+import { cn, formatBytes, formatRelativeTime, healthScoreColor } from '@/lib/format';
 import { KpiCard } from '@/components/ui/KpiCard';
-import { EChart } from '@/components/ui/EChart';
 import {
   AlertSeverityBadge,
   AlertStatusBadge,
   BitLockerStatusBadge,
-  DeviceStatusBadge,
   DiskRiskBadge,
 } from '@/components/ui/StatusBadge';
 import { diskScoreColors } from '@/components/storage/DiskHealthPanel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
-import type { DashboardSummary } from '@/types/api';
+import { ExecutiveChartsRow } from '@/components/dashboard/ExecutiveChartsRow';
+import { CompanyNocSection } from '@/components/dashboard/CompanyNocSection';
+import type {
+  CompanyNocGroup,
+  DiskHealthListResponse,
+  EnrichedDevice,
+} from '@/components/dashboard/types';
+import type {
+  Company,
+  DashboardSummary,
+  DeviceSummary,
+  DiskHealthItem,
+  PagedResult,
+} from '@/types/api';
+
+type CompanyFilterMode = 'all' | 'risk' | 'healthy';
+
+const RISK_PRIORITY: Record<string, number> = {
+  Critical: 4,
+  Warning: 3,
+  Attention: 2,
+  Unknown: 1,
+  Healthy: 0,
+};
+
+function diskBadBlocksSum(disk: DiskHealthItem): number {
+  return (
+    (disk.reallocatedSectorCount ?? 0) +
+    (disk.currentPendingSectorCount ?? 0) +
+    (disk.offlineUncorrectableCount ?? 0)
+  );
+}
+
+function deviceSortRank(device: EnrichedDevice): number {
+  if (device.status === 'Critical' || device.deviceBadBlocks > 0) return 0;
+  if (device.status === 'Warning' || (device.openAlertsCount ?? 0) > 0) return 1;
+  if (device.status === 'Online') return 2;
+  if (device.status === 'PendingApproval') return 3;
+  return 4; // Offline
+}
 
 export function DashboardPage() {
-  const { selectedCompanyId } = useAuth();
+  const { selectedCompanyId, setSelectedCompanyId, hasPermission } = useAuth();
   const navigate = useNavigate();
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterMode, setFilterMode] = useState<CompanyFilterMode>('all');
+  const [collapsedCompanies, setCollapsedCompanies] = useState<Record<string, boolean>>({});
+
+  const canConnectRemote = hasPermission('remote.connect');
 
   const summaryQuery = useQuery({
     queryKey: ['dashboard', 'summary', selectedCompanyId],
@@ -50,53 +91,349 @@ export function DashboardPage() {
       api.get<DashboardSummary>('/api/v1/dashboard/summary', {
         companyId: selectedCompanyId || undefined,
       }),
+    refetchInterval: 20_000,
+  });
+
+  const companiesQuery = useQuery({
+    queryKey: ['dashboard', 'companies'],
+    queryFn: async () => {
+      const res = await api.get<Company[] | { items: Company[] }>('/api/v1/companies');
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    refetchInterval: 60_000,
+  });
+
+  const devicesQuery = useQuery({
+    queryKey: ['dashboard', 'devices', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<PagedResult<DeviceSummary> | DeviceSummary[]>('/api/v1/devices', {
+        pageSize: 500,
+        companyId: selectedCompanyId || undefined,
+      });
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    refetchInterval: 15_000,
+  });
+
+  const disksHealthQuery = useQuery({
+    queryKey: ['dashboard', 'disks-health', selectedCompanyId],
+    queryFn: async () => {
+      const res = await api.get<DiskHealthListResponse | DiskHealthItem[]>('/api/v1/disks/health', {
+        companyId: selectedCompanyId || undefined,
+      });
+      if (Array.isArray(res)) {
+        return { disks: res } as DiskHealthListResponse;
+      }
+      return res ?? { disks: [] };
+    },
     refetchInterval: 30_000,
   });
 
   const data = summaryQuery.data;
+  const companies = companiesQuery.data ?? [];
+  const devices = devicesQuery.data ?? [];
+  const disksHealthList = disksHealthQuery.data?.disks ?? [];
 
-  const totalDevices = data?.fleet?.totalDevices ?? 0;
-  const onlineDevices = data?.fleet?.online ?? 0;
-  const offlineDevices = data?.fleet?.offline ?? 0;
-  const warningDevices = data?.fleet?.warning ?? 0;
-  const criticalDevices = data?.fleet?.critical ?? 0;
-  const serversCount = data?.fleet?.servers ?? 0;
-  const workstationsCount = data?.fleet?.workstations ?? 0;
-  const pendingRebootCount = data?.fleet?.pendingReboot ?? 0;
+  const isRefreshing =
+    summaryQuery.isFetching ||
+    companiesQuery.isFetching ||
+    devicesQuery.isFetching ||
+    disksHealthQuery.isFetching;
 
-  const avgOperationalHealth = data?.scores?.averageOperationalHealth ?? 0;
-  const avgPatrimonialCompliance = data?.scores?.averagePatrimonialCompliance ?? 0;
+  const handleRefreshAll = () => {
+    void Promise.all([
+      summaryQuery.refetch(),
+      companiesQuery.refetch(),
+      devicesQuery.refetch(),
+      disksHealthQuery.refetch(),
+    ]);
+  };
 
-  const totalOpenAlerts = data?.alerts?.totalOpen ?? 0;
-  const criticalAlerts = data?.alerts?.critical ?? 0;
-  const warningAlerts = data?.alerts?.warning ?? 0;
+  // Mapeia discos por deviceId (guardando o pior disco e total de bad blocks por computador)
+  const disksByDeviceMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { worstDisk: DiskHealthItem; totalBadBlocks: number; count: number }
+    >();
 
-  const pendingHardwareChanges = data?.inventory?.pendingHardwareChangesCount ?? 0;
-  const expiringWarranties = data?.inventory?.expiringWarranties30Days ?? 0;
-  const activeDiagnosticFindings = data?.diagnostics?.activeHighSeverityFindings ?? 0;
+    for (const disk of disksHealthList) {
+      if (!disk.deviceId) continue;
+      const bad = diskBadBlocksSum(disk);
+      const existing = map.get(disk.deviceId);
+      if (!existing) {
+        map.set(disk.deviceId, { worstDisk: disk, totalBadBlocks: bad, count: 1 });
+        continue;
+      }
 
-  const topRiskDevices = data?.topRiskDevices ?? [];
-  const osDistribution = data?.osDistribution ?? [];
-  const healthTrend = data?.healthTrend ?? [];
-  const recentIncidents = data?.recentIncidents ?? [];
+      const prevWorst = existing.worstDisk;
+      const prevRisk = RISK_PRIORITY[prevWorst.riskLevel] ?? 0;
+      const nextRisk = RISK_PRIORITY[disk.riskLevel] ?? 0;
+      const prevBad = diskBadBlocksSum(prevWorst);
 
-  const supportTickets = data?.supportTickets;
+      const isWorse =
+        bad > prevBad ||
+        (bad === prevBad && nextRisk > prevRisk) ||
+        (bad === prevBad && nextRisk === prevRisk && (disk.healthScore ?? 100) < (prevWorst.healthScore ?? 100));
+
+      map.set(disk.deviceId, {
+        worstDisk: isWorse ? disk : prevWorst,
+        totalBadBlocks: existing.totalBadBlocks + bad,
+        count: existing.count + 1,
+      });
+    }
+    return map;
+  }, [disksHealthList]);
+
+  // Agrupa dispositivos enriquecidos por empresa e calcula métricas NOC reais por empresa
+  const allCompanyGroups = useMemo<CompanyNocGroup[]>(() => {
+    const companyMap = new Map<string, Company>();
+
+    const visibleCompanies = selectedCompanyId
+      ? companies.filter((c) => c.id === selectedCompanyId)
+      : companies;
+
+    for (const comp of visibleCompanies) {
+      companyMap.set(comp.id, comp);
+    }
+
+    const devicesByCompany = new Map<string, EnrichedDevice[]>();
+    for (const comp of visibleCompanies) {
+      devicesByCompany.set(comp.id, []);
+    }
+
+    for (const dev of devices) {
+      if (selectedCompanyId && dev.companyId !== selectedCompanyId) continue;
+      const diskInfo = disksByDeviceMap.get(dev.id);
+      const enriched: EnrichedDevice = {
+        ...dev,
+        worstDisk: diskInfo?.worstDisk ?? null,
+        deviceBadBlocks: diskInfo?.totalBadBlocks ?? 0,
+        disksCount: diskInfo?.count ?? 0,
+      };
+
+      const compId = dev.companyId || 'unassigned';
+      if (!companyMap.has(compId)) {
+        companyMap.set(compId, {
+          id: compId,
+          name: dev.companyName || 'Empresa não identificada',
+          isActive: true,
+        });
+      }
+      const list = devicesByCompany.get(compId) ?? [];
+      list.push(enriched);
+      devicesByCompany.set(compId, list);
+    }
+
+    const groups: CompanyNocGroup[] = [];
+
+    for (const [compId, company] of companyMap.entries()) {
+      const compDevices = [...(devicesByCompany.get(compId) ?? [])].sort((a, b) => {
+        const rankDiff = deviceSortRank(a) - deviceSortRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const aName = (a.displayName || a.hostname).toLowerCase();
+        const bName = (b.displayName || b.hostname).toLowerCase();
+        return aName.localeCompare(bName);
+      });
+
+      const totalDevices = compDevices.length;
+      const onlineCount = compDevices.filter((d) => d.status === 'Online').length;
+      const warningCount = compDevices.filter((d) => d.status === 'Warning').length;
+      const criticalCount = compDevices.filter((d) => d.status === 'Critical').length;
+      const offlineCount = compDevices.filter(
+        (d) => d.status === 'Offline' || d.status === 'PendingApproval'
+      ).length;
+
+      const healthValues = compDevices
+        .map((d) => d.lastHealthScore ?? d.healthScore)
+        .filter((v): v is number => v != null && !Number.isNaN(v));
+      const avgHealthScore =
+        healthValues.length > 0
+          ? Math.round(healthValues.reduce((acc, v) => acc + v, 0) / healthValues.length)
+          : totalDevices === 0
+            ? 100
+            : 0;
+
+      const cpuValues = compDevices
+        .map((d) => d.lastCpuUsagePercent ?? d.cpuUsagePercent)
+        .filter((v): v is number => v != null && !Number.isNaN(v));
+      const avgCpuPercent =
+        cpuValues.length > 0
+          ? cpuValues.reduce((acc, v) => acc + v, 0) / cpuValues.length
+          : null;
+
+      const ramValues = compDevices
+        .map((d) => d.lastMemoryUsagePercent ?? d.memoryUsagePercent)
+        .filter((v): v is number => v != null && !Number.isNaN(v));
+      const avgMemoryPercent =
+        ramValues.length > 0
+          ? ramValues.reduce((acc, v) => acc + v, 0) / ramValues.length
+          : null;
+
+      const tempValues = compDevices
+        .map((d) => d.maxTemperatureC)
+        .filter((v): v is number => v != null && !Number.isNaN(v));
+      const maxTemperatureC = tempValues.length > 0 ? Math.max(...tempValues) : null;
+
+      const totalOpenAlerts = compDevices.reduce((acc, d) => acc + (d.openAlertsCount ?? 0), 0);
+      const totalPendingChanges = compDevices.reduce(
+        (acc, d) => acc + (d.pendingChangesCount ?? 0),
+        0
+      );
+      const totalBadBlocks = compDevices.reduce((acc, d) => acc + d.deviceBadBlocks, 0);
+      const disksAtRiskCount = compDevices.filter(
+        (d) =>
+          d.worstDisk &&
+          (d.worstDisk.riskLevel === 'Critical' ||
+            d.worstDisk.riskLevel === 'Warning' ||
+            d.worstDisk.riskLevel === 'Attention')
+      ).length;
+
+      const hasRisk =
+        criticalCount > 0 ||
+        warningCount > 0 ||
+        totalOpenAlerts > 0 ||
+        totalBadBlocks > 0 ||
+        disksAtRiskCount > 0 ||
+        (totalDevices > 0 && avgHealthScore < 70);
+
+      groups.push({
+        company,
+        devices: compDevices,
+        totalDevices,
+        onlineCount,
+        warningCount,
+        criticalCount,
+        offlineCount,
+        avgHealthScore,
+        avgCpuPercent,
+        avgMemoryPercent,
+        maxTemperatureC,
+        totalOpenAlerts,
+        totalPendingChanges,
+        totalBadBlocks,
+        disksAtRiskCount,
+        hasRisk,
+      });
+    }
+
+    // Ordenação: críticos / bad blocks primeiro, depois alertas/risco, depois por nome
+    return groups.sort((a, b) => {
+      const aCrit = a.criticalCount + (a.totalBadBlocks > 0 ? 10 : 0);
+      const bCrit = b.criticalCount + (b.totalBadBlocks > 0 ? 10 : 0);
+      if (bCrit !== aCrit) return bCrit - aCrit;
+      if (Number(b.hasRisk) !== Number(a.hasRisk)) return Number(b.hasRisk) - Number(a.hasRisk);
+      if (b.totalOpenAlerts !== a.totalOpenAlerts) return b.totalOpenAlerts - a.totalOpenAlerts;
+      return a.company.name.localeCompare(b.company.name);
+    });
+  }, [companies, devices, disksByDeviceMap, selectedCompanyId]);
+
+  // Aplica busca rápida (empresa, apelido/hostname ou IP) e pílulas de filtro
+  const filteredCompanyGroups = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+
+    return allCompanyGroups
+      .filter((group) => {
+        if (filterMode === 'risk') return group.hasRisk;
+        if (filterMode === 'healthy') return !group.hasRisk;
+        return true;
+      })
+      .map((group) => {
+        if (!query) return group;
+
+        const companyMatches =
+          group.company.name.toLowerCase().includes(query) ||
+          (group.company.legalName?.toLowerCase().includes(query) ?? false) ||
+          (group.company.taxId?.toLowerCase().includes(query) ?? false);
+
+        if (companyMatches) return group;
+
+        const matchingDevices = group.devices.filter((dev) => {
+          const name = (dev.displayName || '').toLowerCase();
+          const host = (dev.hostname || '').toLowerCase();
+          const ip = (dev.primaryIpAddress || dev.ipAddress || '').toLowerCase();
+          return name.includes(query) || host.includes(query) || ip.includes(query);
+        });
+
+        if (matchingDevices.length === 0) return null;
+        return { ...group, devices: matchingDevices };
+      })
+      .filter((g): g is CompanyNocGroup => g !== null);
+  }, [allCompanyGroups, filterMode, searchTerm]);
+
+  const riskCompaniesCount = useMemo(
+    () => allCompanyGroups.filter((g) => g.hasRisk).length,
+    [allCompanyGroups]
+  );
+  const healthyCompaniesCount = allCompanyGroups.length - riskCompaniesCount;
+
+  const allExpanded = useMemo(() => {
+    if (filteredCompanyGroups.length === 0) return true;
+    return filteredCompanyGroups.every((g) => !collapsedCompanies[g.company.id]);
+  }, [filteredCompanyGroups, collapsedCompanies]);
+
+  const handleToggleAllCompanies = () => {
+    if (allExpanded) {
+      const next: Record<string, boolean> = {};
+      for (const g of filteredCompanyGroups) {
+        next[g.company.id] = true;
+      }
+      setCollapsedCompanies(next);
+    } else {
+      setCollapsedCompanies({});
+    }
+  };
+
+  const handleQuickNavigateCompany = (path: string, companyId: string) => {
+    if (companyId && companyId !== 'unassigned') {
+      setSelectedCompanyId(companyId);
+    }
+    navigate(path);
+  };
+
+  if (summaryQuery.isLoading) {
+    return <LoadingState message="Carregando painel NOC corporativo..." />;
+  }
+
+  if (summaryQuery.isError || !data) {
+    return <ErrorState error={summaryQuery.error} onRetry={handleRefreshAll} />;
+  }
+
+  // Métricas consolidadas do topo
+  const totalDevices = data.fleet?.totalDevices ?? devices.length;
+  const onlineDevices = data.fleet?.online ?? 0;
+  const serversCount = data.fleet?.servers ?? 0;
+  const workstationsCount = data.fleet?.workstations ?? 0;
+
+  const avgOperationalHealth = data.scores?.averageOperationalHealth ?? 0;
+  const avgPatrimonialCompliance = data.scores?.averagePatrimonialCompliance ?? 0;
+
+  const totalOpenAlerts = data.alerts?.totalOpen ?? 0;
+  const criticalAlerts = data.alerts?.critical ?? 0;
+  const warningAlerts = data.alerts?.warning ?? 0;
+
+  const pendingHardwareChanges = data.inventory?.pendingHardwareChangesCount ?? 0;
+  const recentIncidents = data.recentIncidents ?? [];
+
+  const supportTickets = data.supportTickets;
   const openTicketsCount = supportTickets?.openCount ?? 0;
   const inProgressTicketsCount = supportTickets?.inProgressCount ?? 0;
   const unreadTicketMessagesCount = supportTickets?.unreadMessagesCount ?? 0;
   const recentOpenTickets = supportTickets?.recentOpenTickets ?? [];
   const hasActiveTicketAlert = openTicketsCount > 0 || unreadTicketMessagesCount > 0;
 
-  const storageHealth = data?.storageHealth;
+  const storageHealth = data.storageHealth;
   const worstDisks = storageHealth?.worstDisks ?? [];
-  const totalMonitoredDisks = storageHealth?.totalDisks ?? 0;
-  const healthyDisksCount = storageHealth?.healthyDisks ?? 0;
+  const totalMonitoredDisks =
+    storageHealth?.totalDisks ?? disksHealthQuery.data?.totalDisks ?? disksHealthList.length;
+  const healthyDisksCount =
+    storageHealth?.healthyDisks ?? disksHealthQuery.data?.healthyCount ?? 0;
   const atRiskDisksCount =
     storageHealth?.disksAtRisk ??
     (storageHealth?.attentionDisks ?? 0) +
       (storageHealth?.warningDisks ?? 0) +
       (storageHealth?.criticalDisks ?? 0);
-  const criticalDisksCount = storageHealth?.criticalDisks ?? 0;
+  const criticalDisksCount =
+    storageHealth?.criticalDisks ?? disksHealthQuery.data?.criticalCount ?? 0;
   const totalBadBlocksCount =
     storageHealth?.totalBadBlocks ??
     (storageHealth?.totalReallocatedSectors ?? 0) +
@@ -108,128 +445,38 @@ export function DashboardPage() {
     (storageHealth?.totalReadErrorsUncorrected ?? 0) +
       (storageHealth?.totalWriteErrorsUncorrected ?? 0);
   const disksWithRwErrors = storageHealth?.disksWithReadWriteErrors ?? 0;
-  const encryptedDisksCount = storageHealth?.encryptedDisks ?? 0;
-  const unencryptedDisksCount = storageHealth?.unencryptedDisks ?? 0;
+  const encryptedDisksCount =
+    storageHealth?.encryptedDisks ?? disksHealthQuery.data?.protectedBitLockerCount ?? 0;
+  const unencryptedDisksCount =
+    storageHealth?.unencryptedDisks ?? disksHealthQuery.data?.unprotectedBitLockerCount ?? 0;
 
-  const statusChartOption = useMemo<echarts.EChartsOption>(() => {
-    return {
-      tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-      legend: { bottom: 0, icon: 'circle', itemWidth: 10, itemHeight: 10 },
-      color: ['#10b981', '#f97316', '#ef4444', '#64748b'],
-      series: [
-        {
-          name: 'Status dos Equipamentos',
-          type: 'pie',
-          radius: ['52%', '74%'],
-          center: ['50%', '44%'],
-          avoidLabelOverlap: true,
-          label: { show: false },
-          data: [
-            { value: onlineDevices, name: 'Online' },
-            { value: warningDevices, name: 'Alerta' },
-            { value: criticalDevices, name: 'Crítico' },
-            { value: offlineDevices, name: 'Offline' },
-          ],
-        },
-      ],
-    };
-  }, [onlineDevices, warningDevices, criticalDevices, offlineDevices]);
-
-  const osChartOption = useMemo<echarts.EChartsOption>(() => {
-    return {
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: 12, right: 20, top: 16, bottom: 16, containLabel: true },
-      xAxis: { type: 'value', minInterval: 1 },
-      yAxis: {
-        type: 'category',
-        data: osDistribution.map((i) => i.name),
-        axisLabel: { width: 130, overflow: 'truncate' },
-      },
-      series: [
-        {
-          name: 'Equipamentos',
-          type: 'bar',
-          barMaxWidth: 24,
-          itemStyle: { color: '#2563eb', borderRadius: [0, 6, 6, 0] },
-          data: osDistribution.map((i) => i.count),
-        },
-      ],
-    };
-  }, [osDistribution]);
-
-  const healthTrendOption = useMemo<echarts.EChartsOption>(() => {
-    return {
-      tooltip: { trigger: 'axis' },
-      grid: { left: 16, right: 20, top: 20, bottom: 28, containLabel: true },
-      xAxis: {
-        type: 'category',
-        data: healthTrend.map((p) => formatDateTime(p.timestampUtc)),
-        axisLabel: { rotate: 0 },
-      },
-      yAxis: {
-        type: 'value',
-        min: 0,
-        max: 100,
-        axisLabel: { formatter: '{value}%' },
-      },
-      series: [
-        {
-          name: 'Saúde Média',
-          type: 'line',
-          smooth: true,
-          showSymbol: false,
-          lineStyle: { width: 2.5, color: '#2563eb' },
-          areaStyle: {
-            color: {
-              type: 'linear',
-              x: 0,
-              y: 0,
-              x2: 0,
-              y2: 1,
-              colorStops: [
-                { offset: 0, color: 'rgba(37, 99, 235, 0.25)' },
-                { offset: 1, color: 'rgba(37, 99, 235, 0.02)' },
-              ],
-            },
-          },
-          data: healthTrend.map((p) => p.averageHealth),
-        },
-      ],
-    };
-  }, [healthTrend]);
-
-  if (summaryQuery.isLoading) {
-    return <LoadingState message="Carregando visão geral executiva..." />;
-  }
-
-  if (summaryQuery.isError || !data) {
-    return <ErrorState error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />;
-  }
+  const monitoredCompaniesCount = allCompanyGroups.length;
+  const companiesWithOnlineCount = allCompanyGroups.filter((g) => g.onlineCount > 0).length;
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
+      {/* Cabeçalho da Página */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Visão Geral Corporativa
+            Visão Geral NOC Corporativa
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Resumo operacional de disponibilidade, saúde, segurança, alertas e inventário patrimonial.
+            Monitoramento setorizado por empresa com telemetria de sensores em tempo real, saúde SMART e governança do parque.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => void summaryQuery.refetch()}
+          onClick={handleRefreshAll}
           className="iw-btn-secondary"
-          disabled={summaryQuery.isFetching}
+          disabled={isRefreshing}
         >
-          <RefreshCw className={`h-4 w-4 ${summaryQuery.isFetching ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
           Atualizar
         </button>
       </div>
 
-      {/* Banner de Alerta de Chamados Abertos */}
+      {/* Banner Pulsante de Chamados Abertos (Preservado) */}
       {hasActiveTicketAlert && (
         <div
           role="region"
@@ -321,51 +568,43 @@ export function DashboardPage() {
         </div>
       )}
 
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      {/* Faixa de 6 KPIs Executivos Compactos */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <KpiCard
-          title="Total de Equipamentos"
-          value={totalDevices}
-          subtitle={`Saúde média: ${avgOperationalHealth.toFixed(0)}/100`}
+          title="Empresas Monitoradas"
+          value={monitoredCompaniesCount}
+          subtitle={`${companiesWithOnlineCount} com máquinas online`}
+          icon={<Building2 className="h-5 w-5" />}
+          tone="info"
+          onClick={() => navigate('/companies')}
+        />
+        <KpiCard
+          title="Equipamentos Online"
+          value={`${onlineDevices} / ${totalDevices}`}
+          subtitle={`${workstationsCount} estações · ${serversCount} servidores`}
           icon={<Monitor className="h-5 w-5" />}
-          tone="default"
+          tone={onlineDevices > 0 ? 'normal' : 'default'}
           onClick={() => navigate('/devices')}
         />
         <KpiCard
-          title="Online"
-          value={onlineDevices}
-          subtitle={`${workstationsCount} estações · ${serversCount} servidores`}
-          icon={<CheckCircle2 className="h-5 w-5" />}
-          tone="normal"
-          onClick={() => navigate('/devices?status=Online')}
+          title="Saúde Média da Frota"
+          value={`${Math.round(avgOperationalHealth)}/100`}
+          subtitle={
+            avgOperationalHealth >= 80
+              ? 'Operação saudável'
+              : avgOperationalHealth >= 50
+                ? 'Atenção operacional'
+                : 'Risco crítico'
+          }
+          icon={<HeartPulse className="h-5 w-5" />}
+          tone={
+            avgOperationalHealth >= 80
+              ? 'normal'
+              : avgOperationalHealth >= 50
+                ? 'attention'
+                : 'critical'
+          }
         />
-        <KpiCard
-          title="Em Alerta / Crítico"
-          value={`${warningDevices} / ${criticalDevices}`}
-          subtitle="Atenção imediata"
-          icon={<XCircle className="h-5 w-5" />}
-          tone={criticalDevices > 0 ? 'critical' : warningDevices > 0 ? 'warning' : 'normal'}
-          onClick={() => navigate('/devices?status=Critical')}
-        />
-        <KpiCard
-          title="Offline"
-          value={offlineDevices}
-          icon={<WifiOff className="h-5 w-5" />}
-          tone={offlineDevices > 0 ? 'attention' : 'default'}
-          onClick={() => navigate('/devices?status=Offline')}
-        />
-        <KpiCard
-          title="Conformidade Patrimonial"
-          value={`${avgPatrimonialCompliance.toFixed(0)}%`}
-          subtitle="Índice médio do parque"
-          icon={<ClipboardCheck className="h-5 w-5" />}
-          tone={avgPatrimonialCompliance >= 85 ? 'normal' : 'attention'}
-          onClick={() => navigate('/inventory')}
-        />
-      </div>
-
-      {/* Secondary Risk & Governance KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard
           title="Alertas Abertos"
           value={totalOpenAlerts}
@@ -375,6 +614,23 @@ export function DashboardPage() {
           onClick={() => navigate('/alerts')}
         />
         <KpiCard
+          title="Discos em Risco"
+          value={atRiskDisksCount}
+          subtitle={
+            totalBadBlocksCount > 0
+              ? `${totalBadBlocksCount.toLocaleString('pt-BR')} bad blocks`
+              : `${totalMonitoredDisks} discos monitorados`
+          }
+          icon={<HardDrive className="h-5 w-5" />}
+          tone={
+            criticalDisksCount > 0 || totalBadBlocksCount > 0
+              ? 'critical'
+              : atRiskDisksCount > 0
+                ? 'warning'
+                : 'normal'
+          }
+        />
+        <KpiCard
           title="Alterações Pendentes"
           value={pendingHardwareChanges}
           subtitle="Auditoria de hardware"
@@ -382,82 +638,162 @@ export function DashboardPage() {
           tone={pendingHardwareChanges > 0 ? 'warning' : 'normal'}
           onClick={() => navigate('/changes')}
         />
-        <KpiCard
-          title="Garantias (30 dias)"
-          value={expiringWarranties}
-          icon={<FileCheck2 className="h-5 w-5" />}
-          tone={expiringWarranties > 0 ? 'attention' : 'default'}
-          onClick={() => navigate('/warranties')}
-        />
-        <KpiCard
-          title="Diagnósticos Críticos"
-          value={activeDiagnosticFindings}
-          icon={<Stethoscope className="h-5 w-5" />}
-          tone={activeDiagnosticFindings > 0 ? 'warning' : 'normal'}
-          onClick={() => navigate('/diagnostics')}
-        />
-        <KpiCard
-          title="Reinício Pendente"
-          value={pendingRebootCount}
-          subtitle={`${serversCount} servidores monitorados`}
-          icon={pendingRebootCount > 0 ? <RotateCcw className="h-5 w-5" /> : <Server className="h-5 w-5" />}
-          tone={pendingRebootCount > 0 ? 'attention' : 'default'}
-          onClick={() => navigate('/devices')}
-        />
       </div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="iw-card p-5 lg:col-span-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Status dos Equipamentos
-          </h2>
-          <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            Distribuição atual do parque monitorado
-          </p>
-          {totalDevices === 0 ? (
-            <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
-              Nenhum equipamento cadastrado ainda.
+      {/* Linha de Gráficos Executivos ECharts (8 + 4 cols) */}
+      <ExecutiveChartsRow
+        companyGroups={allCompanyGroups}
+        avgOperationalHealth={avgOperationalHealth}
+        avgPatrimonialCompliance={avgPatrimonialCompliance}
+        encryptedDisksCount={encryptedDisksCount}
+        totalMonitoredDisks={totalMonitoredDisks}
+        onNavigate={(path) => navigate(path)}
+      />
+
+      {/* Coração do Dashboard: Setorização por Empresa ("Painel NOC por Empresa") */}
+      <div className="space-y-4">
+        {/* Barra de Controle da Seção */}
+        <div className="iw-card flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400">
+              <CheckCircle2 className="h-5 w-5" />
             </div>
-          ) : (
-            <EChart option={statusChartOption} height={250} />
-          )}
+            <div>
+              <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
+                Situação por Empresa & Sensores em Tempo Real
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {filteredCompanyGroups.length}{' '}
+                {filteredCompanyGroups.length === 1 ? 'empresa exibida' : 'empresas exibidas'} · CPU, RAM, Temperatura e Saúde SMART ao vivo
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Busca Rápida */}
+            <div className="relative min-w-[230px] flex-1 sm:w-64 sm:flex-initial">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar empresa, máquina ou IP..."
+                aria-label="Buscar empresa, máquina ou IP"
+                className="iw-input py-1.5 pl-9 pr-8 text-xs"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Pílulas de Filtro Rápido */}
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => setFilterMode('all')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                  filterMode === 'all'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                )}
+              >
+                Todas ({allCompanyGroups.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('risk')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                  filterMode === 'risk'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                )}
+              >
+                Com Alertas / Risco ({riskCompaniesCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('healthy')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                  filterMode === 'healthy'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                )}
+              >
+                Saudáveis ({healthyCompaniesCount})
+              </button>
+            </div>
+
+            {/* Expandir Todas / Recolher */}
+            {filteredCompanyGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleAllCompanies}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                {allExpanded ? (
+                  <>
+                    <ChevronsDownUp className="h-3.5 w-3.5" />
+                    <span>Recolher</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsUpDown className="h-3.5 w-3.5" />
+                    <span>Expandir Todas</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="iw-card p-5 lg:col-span-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Distribuição por Sistema Operacional
-          </h2>
-          <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            Versões Windows detectadas pelos agentes
-          </p>
-          {osDistribution.length === 0 ? (
-            <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
-              Sem dados de sistemas operacionais coletados.
-            </div>
-          ) : (
-            <EChart option={osChartOption} height={250} />
-          )}
-        </div>
-
-        <div className="iw-card p-5 lg:col-span-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Tendência de Saúde do Parque
-          </h2>
-          <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            Índice médio consolidado (0 a 100)
-          </p>
-          {healthTrend.length === 0 ? (
-            <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
-              Aguardando histórico de telemetria para série temporal.
-            </div>
-          ) : (
-            <EChart option={healthTrendOption} height={250} />
-          )}
-        </div>
+        {/* Lista de Blocos Setorizados por Empresa */}
+        {devicesQuery.isLoading && companiesQuery.isLoading ? (
+          <LoadingState message="Carregando empresas e sensores em tempo real..." />
+        ) : filteredCompanyGroups.length === 0 ? (
+          <div className="iw-card p-8">
+            <EmptyState
+              title="Nenhuma empresa ou equipamento encontrado"
+              description={
+                searchTerm || filterMode !== 'all'
+                  ? 'Ajuste a busca ou limpe o filtro para visualizar todas as empresas monitoradas.'
+                  : 'Cadastre empresas e conecte agentes Windows para acompanhar os computadores e sensores em tempo real.'
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {filteredCompanyGroups.map((group) => (
+              <CompanyNocSection
+                key={group.company.id}
+                group={group}
+                isExpanded={!collapsedCompanies[group.company.id]}
+                onToggleExpand={() =>
+                  setCollapsedCompanies((prev) => ({
+                    ...prev,
+                    [group.company.id]: !prev[group.company.id],
+                  }))
+                }
+                canConnectRemote={canConnectRemote}
+                onOpenDevice={(deviceId) => navigate(`/devices/${deviceId}`)}
+                onConnectRemote={(deviceId) => navigate(`/devices/${deviceId}/remote`)}
+                onQuickNavigate={handleQuickNavigateCompany}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Saúde dos Discos (SMART, Bad Blocks, Leitura/Gravação e Segurança) */}
+      {/* Rodapé Consolidado: Saúde dos Discos (SMART / Bad Blocks / BitLocker) */}
       <div className="iw-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -679,7 +1015,10 @@ export function DashboardPage() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-slate-100" title={disk.model}>
+                          <span
+                            className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-slate-100"
+                            title={disk.model}
+                          >
                             {disk.model || `Disco #${disk.diskIndex}`}
                           </span>
                           {driveType && (
@@ -708,7 +1047,7 @@ export function DashboardPage() {
                             </span>
                           </div>
                           <div>
-                            <DiskRiskBadge riskLevel={disk.riskLevel} className="text-[11px] py-0 px-2" />
+                            <DiskRiskBadge riskLevel={disk.riskLevel} className="px-2 py-0 text-[11px]" />
                           </div>
                         </div>
                       </td>
@@ -736,7 +1075,7 @@ export function DashboardPage() {
                           {readErr} / {writeErr}
                         </span>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums whitespace-nowrap">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">
                         <span className="text-slate-700 dark:text-slate-300">
                           {disk.wearPercentage != null ? `${disk.wearPercentage.toFixed(0)}%` : '—'}
                         </span>
@@ -755,7 +1094,7 @@ export function DashboardPage() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-col items-start gap-0.5">
-                          <BitLockerStatusBadge status={disk.bitLockerStatus} className="text-[11px] py-0 px-2" />
+                          <BitLockerStatusBadge status={disk.bitLockerStatus} className="px-2 py-0 text-[11px]" />
                           {disk.encryptionMethod && (
                             <span className="font-mono text-[10px] text-slate-400">
                               {disk.encryptionMethod}
@@ -787,74 +1126,7 @@ export function DashboardPage() {
         )}
       </div>
 
-      {/* Top Risk Devices */}
-      <div className="iw-card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-orange-500" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Equipamentos com Maior Risco Operacional
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/devices')}
-            className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
-          >
-            Ver todos os equipamentos
-          </button>
-        </div>
-
-        {topRiskDevices.length === 0 ? (
-          <div className="p-6">
-            <EmptyState
-              title="Nenhum equipamento monitorado"
-              description="Conecte agentes Windows para acompanhar o ranking de saúde e risco do parque."
-            />
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
-                <tr>
-                  <th className="px-5 py-3 font-semibold">Equipamento</th>
-                  <th className="px-5 py-3 font-semibold">Status</th>
-                  <th className="px-5 py-3 font-semibold">Saúde</th>
-                  <th className="px-5 py-3 font-semibold">CPU</th>
-                  <th className="px-5 py-3 font-semibold">Memória</th>
-                  <th className="px-5 py-3 font-semibold">Disco Máx.</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {topRiskDevices.map((dev) => (
-                  <tr key={dev.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-5 py-3">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/devices/${dev.id}`)}
-                        className="font-mono text-xs font-semibold text-brand-600 hover:underline dark:text-brand-400"
-                      >
-                        {dev.hostname}
-                      </button>
-                    </td>
-                    <td className="px-5 py-3">
-                      <DeviceStatusBadge status={dev.status} />
-                    </td>
-                    <td className={`px-5 py-3 font-mono text-xs font-bold ${healthScoreColor(dev.lastHealthScore ?? 100)}`}>
-                      {dev.lastHealthScore != null ? `${dev.lastHealthScore}/100` : '—'}
-                    </td>
-                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastCpuUsagePercent)}</td>
-                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastMemoryUsagePercent)}</td>
-                    <td className="px-5 py-3 font-mono text-xs">{formatPercent(dev.lastHighestDiskUsagePercent)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Recent Incidents */}
+      {/* Incidentes Recentes */}
       <div className="iw-card overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">

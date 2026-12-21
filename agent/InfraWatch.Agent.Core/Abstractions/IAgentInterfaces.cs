@@ -1,5 +1,6 @@
 using InfraWatch.Agent.Core.Models;
 using InfraWatch.Contracts.Agent;
+using InfraWatch.Contracts.Processes;
 using InfraWatch.Contracts.Storage;
 using InfraWatch.Contracts.Tickets;
 
@@ -49,6 +50,11 @@ public interface IDiskHealthCollector
     Task<IReadOnlyList<DiskHealthSnapshotDto>> CollectDiskHealthAsync(CancellationToken cancellationToken = default);
 }
 
+public interface IProcessCollector
+{
+    Task<ProcessSnapshotBatchRequest> CollectProcessesAsync(CancellationToken cancellationToken = default);
+}
+
 public interface IAgentStorage : IDisposable
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
@@ -88,6 +94,7 @@ public interface IAgentTransport
     Task<AgentConfigurationResponse> GetConfigurationAsync(AgentIdentity identity, CancellationToken cancellationToken = default);
     Task SendDiagnosticsAsync(AgentIdentity identity, AgentDiagnosticsRequest request, CancellationToken cancellationToken = default);
     Task SendDiskHealthAsync(DiskHealthBatchRequest request, AgentIdentity identity, CancellationToken cancellationToken = default);
+    Task SendProcessesAsync(ProcessSnapshotBatchRequest request, AgentIdentity identity, CancellationToken cancellationToken = default);
     Task SendUpdateStatusAsync(AgentIdentity identity, AgentUpdateStatusRequest request, CancellationToken cancellationToken = default);
     Task<SupportTicketDetailDto> OpenSupportTicketAsync(AgentIdentity identity, OpenSupportTicketRequest request, CancellationToken cancellationToken = default);
     Task<SupportTicketDetailDto?> GetActiveSupportTicketAsync(AgentIdentity identity, CancellationToken cancellationToken = default);

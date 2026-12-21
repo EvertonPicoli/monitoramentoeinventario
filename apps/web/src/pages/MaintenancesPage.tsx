@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Wrench } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
@@ -6,13 +6,25 @@ import { useAuth } from '@/contexts/AuthContext';
 import { formatDate } from '@/lib/format';
 import { Modal } from '@/components/ui/Modal';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
-import type { DeviceSummary, MaintenanceItem, PagedResult } from '@/types/api';
+import {
+  CompanySelectorGrid,
+  HierarchyBreadcrumb,
+  type CompanyCardItem,
+} from '@/components/hierarchy/CompanySelectorGrid';
+import type { Company, DeviceSummary, MaintenanceItem, PagedResult } from '@/types/api';
+
+type MaintenanceWithCompany = MaintenanceItem & { companyId?: string | null };
 
 export function MaintenancesPage() {
   const { selectedCompanyId, user } = useAuth();
   const queryClient = useQueryClient();
+  const [activeCompanyId, setActiveCompanyId] = useState<string | null>(
+    user?.scopedCompanyId ?? null
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const effectiveCompanyId = activeCompanyId || user?.scopedCompanyId || null;
 
   const [form, setForm] = useState({
     deviceId: '',
@@ -23,26 +35,39 @@ export function MaintenancesPage() {
     scheduledForUtc: '',
   });
 
-  const maintQuery = useQuery({
-    queryKey: ['maintenances', selectedCompanyId],
+  const companiesQuery = useQuery({
+    queryKey: ['maintenances-companies', selectedCompanyId],
     queryFn: async () => {
-      const res = await api.get<MaintenanceItem[] | { items: MaintenanceItem[] }>('/api/v1/maintenances', {
-        companyId: selectedCompanyId || undefined,
-      });
-      return Array.isArray(res) ? res : res?.items ?? [];
+      const res = await api.get<Company[] | { items: Company[] }>('/api/v1/companies');
+      const list = Array.isArray(res) ? res : res?.items ?? [];
+      return selectedCompanyId ? list.filter((c) => c.id === selectedCompanyId) : list;
     },
+    staleTime: 60_000,
   });
 
   const devicesQuery = useQuery({
-    queryKey: ['devices', 'selector', selectedCompanyId],
+    queryKey: ['devices', 'selector', selectedCompanyId, effectiveCompanyId],
     queryFn: async () => {
       const res = await api.get<PagedResult<DeviceSummary> | DeviceSummary[]>('/api/v1/devices', {
-        companyId: selectedCompanyId || undefined,
-        pageSize: 200,
+        companyId: effectiveCompanyId || selectedCompanyId || undefined,
+        pageSize: 500,
       });
       return Array.isArray(res) ? res : res?.items ?? [];
     },
-    enabled: modalOpen,
+    staleTime: 30_000,
+  });
+
+  const maintQuery = useQuery({
+    queryKey: ['maintenances', selectedCompanyId, effectiveCompanyId],
+    queryFn: async () => {
+      const res = await api.get<MaintenanceWithCompany[] | { items: MaintenanceWithCompany[] }>(
+        '/api/v1/maintenances',
+        {
+          companyId: effectiveCompanyId || selectedCompanyId || undefined,
+        }
+      );
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
   });
 
   const createMutation = useMutation({
@@ -67,10 +92,87 @@ export function MaintenancesPage() {
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao registrar manutenção.'),
   });
 
-  if (maintQuery.isLoading) return <LoadingState message="Carregando manutenções..." />;
-  if (maintQuery.isError) return <ErrorState error={maintQuery.error} onRetry={() => void maintQuery.refetch()} />;
+  const deviceCompanyMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devicesQuery.data ?? []) {
+      if (d.companyId) map.set(d.id, d.companyId);
+    }
+    return map;
+  }, [devicesQuery.data]);
 
+  const companyCards = useMemo<CompanyCardItem[]>(() => {
+    const companies = companiesQuery.data ?? [];
+    const maints = maintQuery.data ?? [];
+
+    return companies.map((c) => {
+      const companyMaints = maints.filter(
+        (m) => (m.companyId ?? deviceCompanyMap.get(m.deviceId)) === c.id
+      );
+      const scheduled = companyMaints.filter(
+        (m) => m.status === 'Scheduled' || m.status === 'InProgress'
+      ).length;
+      const completed = companyMaints.filter((m) => m.status === 'Completed').length;
+
+      return {
+        id: c.id,
+        name: c.name,
+        legalName: c.legalName,
+        taxId: c.taxId,
+        metrics: [
+          { label: 'Total', value: companyMaints.length },
+          {
+            label: 'Em aberto',
+            value: scheduled,
+            tone: scheduled > 0 ? 'warning' : 'muted',
+          },
+          {
+            label: 'Realizadas',
+            value: completed,
+            tone: completed > 0 ? 'success' : 'muted',
+          },
+        ],
+        badgeText: scheduled > 0 ? `${scheduled} agendada${scheduled === 1 ? '' : 's'}` : null,
+        badgeTone: 'warning',
+        footerHint:
+          companyMaints.length === 0
+            ? 'Nenhuma manutenção registrada'
+            : `${companyMaints.length} registro${companyMaints.length === 1 ? '' : 's'}`,
+      };
+    });
+  }, [companiesQuery.data, maintQuery.data, deviceCompanyMap]);
+
+  if (companiesQuery.isLoading || maintQuery.isLoading) {
+    return <LoadingState message="Carregando manutenções..." />;
+  }
+  if (maintQuery.isError) {
+    return <ErrorState error={maintQuery.error} onRetry={() => void maintQuery.refetch()} />;
+  }
+
+  const activeCompany = (companiesQuery.data ?? []).find((c) => c.id === effectiveCompanyId);
   const items = maintQuery.data ?? [];
+
+  if (!effectiveCompanyId) {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+              Manutenções
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Selecione uma empresa para visualizar e registrar manutenções preventivas, corretivas e upgrades.
+            </p>
+          </div>
+        </div>
+
+        <CompanySelectorGrid
+          companies={companyCards}
+          onSelectCompany={(id) => setActiveCompanyId(id)}
+          actionLabel="Ver manutenções"
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -88,6 +190,17 @@ export function MaintenancesPage() {
           Registrar Manutenção
         </button>
       </div>
+
+      {!user?.scopedCompanyId && (
+        <HierarchyBreadcrumb
+          backLabel="Voltar para Empresas"
+          onBack={() => setActiveCompanyId(null)}
+          crumbs={[
+            { label: 'Empresas', onClick: () => setActiveCompanyId(null) },
+            { label: activeCompany?.name || 'Empresa selecionada' },
+          ]}
+        />
+      )}
 
       {items.length === 0 ? (
         <EmptyState
@@ -159,7 +272,7 @@ export function MaintenancesPage() {
               <option value="">Selecione um equipamento</option>
               {(devicesQuery.data ?? []).map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.hostname} ({d.companyName || '—'})
+                  {d.hostname} ({d.companyName || activeCompany?.name || '—'})
                 </option>
               ))}
             </select>

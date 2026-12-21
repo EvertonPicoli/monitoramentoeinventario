@@ -66,6 +66,7 @@ services:
       Ai__AnthropicModel: ${ANTHROPIC_MODEL:-claude-3-5-sonnet-latest}
       Ai__OllamaBaseUrl: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       Ai__OllamaModel: ${OLLAMA_MODEL:-llama3.1}
+      VictoriaMetrics__Url: ${VICTORIAMETRICS_URL:-http://victoriametrics:8428}
     volumes:
       - api-dataprotection:/home/app/.aspnet/DataProtection-Keys
     expose:
@@ -79,6 +80,21 @@ services:
       timeout: 5s
       retries: 6
       start_period: 30s
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:latest
+    container_name: infrawatch-victoriametrics
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8428:8428"
+    volumes:
+      - vmdata:/storage
+    command:
+      - "--storageDataPath=/storage"
+      - "--retentionPeriod=1y"
+      - "--httpListenAddr=:8428"
+    networks:
+      - infrawatch-internal
 
   worker:
     build:
@@ -164,6 +180,8 @@ services:
 volumes:
   pgdata:
     name: infrawatch-pgdata
+  vmdata:
+    name: infrawatch-vmdata
   api-dataprotection:
     name: infrawatch-api-dataprotection
 

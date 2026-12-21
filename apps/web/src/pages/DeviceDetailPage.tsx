@@ -1,18 +1,23 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type * as echarts from 'echarts';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronUp,
   Cpu,
+  DatabaseBackup,
   HardDrive,
   History,
+  Loader2,
   MemoryStick,
   Monitor,
   Pencil,
   Save,
   Shield,
+  Sparkles,
   Thermometer,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
@@ -33,6 +38,7 @@ import {
 import {
   DeviceStatusBadge,
   HardwareChangeStatusBadge,
+  SemanticBadge,
   SensorAvailabilityBadge,
 } from '@/components/ui/StatusBadge';
 import { EChart } from '@/components/ui/EChart';
@@ -40,12 +46,20 @@ import { Modal } from '@/components/ui/Modal';
 import { QrCodeSvg } from '@/components/ui/QrCodeSvg';
 import { DiskHealthPanel } from '@/components/storage/DiskHealthPanel';
 import { AgentIntervalsPanel } from '@/components/settings/AgentIntervalsPanel';
+import { ProcessListPanel } from '@/components/processes/ProcessListPanel';
+import {
+  DevicePatchesSoftwareTab,
+  DeviceScriptsTab,
+  DeviceTerminalPowerTab,
+} from '@/components/rmm/DeviceRmmTabs';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
+  BackupJobItem,
   DeviceDetail,
   DeviceDetailEnvelope,
   DeviceEventItem,
   DiskHealthItem,
+  EventAiAnalysisResult,
   HardwareChangeItem,
   HardwareComponentItem,
   MonitoringProfile,
@@ -68,18 +82,22 @@ const DEVICE_TABS = [
   { id: 'network', label: 'Rede' },
   { id: 'sensors', label: 'Sensores' },
   { id: 'fans', label: 'Ventoinhas' },
-  { id: 'power', label: 'Energia' },
   { id: 'os', label: 'SO' },
+  { id: 'users', label: 'Usuários' },
+  { id: 'processes', label: 'Processos' },
   { id: 'services', label: 'Serviços' },
+  { id: 'backups', label: 'Backups' },
   { id: 'security', label: 'Segurança' },
   { id: 'events', label: 'Eventos' },
   { id: 'inventory', label: 'Inventário' },
-  { id: 'software', label: 'Software' },
+  { id: 'software', label: 'Software & Patches' },
   { id: 'changes', label: 'Alterações' },
   { id: 'maintenances', label: 'Manutenções' },
   { id: 'warranty', label: 'Garantia' },
   { id: 'diagnostics', label: 'Diagnóstico' },
   { id: 'settings', label: 'Configurações' },
+  { id: 'terminal', label: 'Terminal & Energia' },
+  { id: 'scripts', label: 'Scripts & Automações' },
 ] as const;
 
 type DeviceTabId = (typeof DEVICE_TABS)[number]['id'];
@@ -145,7 +163,7 @@ interface WarrantyRecordDto {
 
 export function DeviceDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { hasPermission } = useAuth();
+  const { hasPermission, isClientPortal } = useAuth();
   const canRemoteConnect = hasPermission('remote.connect');
   const canManageDevices = hasPermission('devices.manage');
   const canManageSettings = canManageDevices || hasPermission('settings.manage');
@@ -153,8 +171,15 @@ export function DeviceDetailPage() {
   const queryClient = useQueryClient();
 
   const visibleTabs = useMemo(
-    () => DEVICE_TABS.filter((tab) => tab.id !== 'settings' || canManageSettings),
-    [canManageSettings]
+    () =>
+      DEVICE_TABS.filter((tab) => {
+        if (tab.id === 'settings' && !canManageSettings) return false;
+        if ((tab.id === 'terminal' || tab.id === 'patches' || tab.id === 'scripts') && isClientPortal) {
+          return false;
+        }
+        return true;
+      }),
+    [canManageSettings, isClientPortal]
   );
 
   const [activeTab, setActiveTab] = useState<DeviceTabId>('overview');
@@ -179,14 +204,11 @@ export function DeviceDetailPage() {
           ? (raw as DeviceDetailEnvelope)
           : { device: raw as DeviceDetail };
 
-      if (envelope.device.monitoringProfile) setProfile(envelope.device.monitoringProfile);
-      setDisplayNameInput(envelope.device.displayName ?? '');
-      setAssetTagInput(envelope.device.assetTag ?? '');
-      setAssignedUserInput(envelope.device.assignedUser ?? '');
-      setNotesInput(envelope.device.notes ?? '');
       return envelope;
     },
     enabled: Boolean(id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const sensorsQuery = useQuery({
@@ -196,30 +218,81 @@ export function DeviceDetailPage() {
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: Boolean(id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
+
+  const initializedDeviceIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const dev = detailQuery.data?.device;
+    if (!dev || initializedDeviceIdRef.current === dev.id) return;
+    initializedDeviceIdRef.current = dev.id;
+    if (dev.monitoringProfile) setProfile(dev.monitoringProfile);
+    setDisplayNameInput(dev.displayName ?? '');
+    setAssetTagInput(dev.assetTag ?? '');
+    setAssignedUserInput(dev.assignedUser ?? '');
+    setNotesInput(dev.notes ?? '');
+  }, [detailQuery.data?.device]);
 
   const sensors = sensorsQuery.data ?? [];
 
+  const pickFreshestSensor = (predicate: (s: SensorNode) => boolean): SensorNode | undefined => {
+    const candidates = sensors.filter(predicate);
+    if (candidates.length === 0) return undefined;
+    return [...candidates].sort((a, b) => {
+      const aLive = a.lastAvailabilityState === 'Available' && a.lastNumericValue != null ? 1 : 0;
+      const bLive = b.lastAvailabilityState === 'Available' && b.lastNumericValue != null ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      const aTime = a.lastCollectedAtUtc ? Date.parse(a.lastCollectedAtUtc) : 0;
+      const bTime = b.lastCollectedAtUtc ? Date.parse(b.lastCollectedAtUtc) : 0;
+      return bTime - aTime;
+    })[0];
+  };
+
   const cpuSensor = useMemo(
     () =>
-      sensors.find((s) => s.category === 'Cpu' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
-      sensors.find((s) => s.category === 'Cpu'),
+      pickFreshestSensor((s) => s.category === 'Cpu' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      pickFreshestSensor((s) => s.category === 'Cpu'),
     [sensors]
   );
   const memorySensor = useMemo(
     () =>
-      sensors.find((s) => s.category === 'Memory' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
-      sensors.find((s) => s.category === 'Memory'),
+      pickFreshestSensor((s) => s.category === 'Memory' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      pickFreshestSensor((s) => s.category === 'Memory'),
     [sensors]
   );
   const tempSensor = useMemo(
     () =>
-      sensors.find((s) => s.sensorType === 'Temperature' || s.category === 'Thermal'),
+      pickFreshestSensor((s) => (s.sensorType === 'Temperature' || s.category === 'Thermal') && s.lastNumericValue != null) ||
+      pickFreshestSensor((s) => s.sensorType === 'Temperature' || s.category === 'Thermal'),
     [sensors]
   );
   const diskSensor = useMemo(
     () =>
-      sensors.find((s) => s.category === 'Storage' || s.category === 'Network'),
+      pickFreshestSensor((s) => /download speed/i.test(s.name) && (s.lastNumericValue ?? 0) > 0) ||
+      pickFreshestSensor((s) => /ethernet.*download speed/i.test(s.name)) ||
+      pickFreshestSensor((s) => /download speed/i.test(s.name)) ||
+      pickFreshestSensor((s) => s.category === 'Network'),
+    [sensors]
+  );
+  const netUploadSensor = useMemo(
+    () =>
+      pickFreshestSensor((s) => /upload speed/i.test(s.name) && (s.lastNumericValue ?? 0) > 0) ||
+      pickFreshestSensor((s) => /ethernet.*upload speed/i.test(s.name)) ||
+      pickFreshestSensor((s) => /upload speed/i.test(s.name)),
+    [sensors]
+  );
+  const diskReadSensor = useMemo(
+    () =>
+      pickFreshestSensor((s) => /disk read throughput|read rate/i.test(s.name) && s.unit === 'B/s') ||
+      pickFreshestSensor((s) => /total activity/i.test(s.name) && s.unit === '%'),
+    [sensors]
+  );
+  const gpuUsageSensor = useMemo(
+    () =>
+      pickFreshestSensor((s) => /nvidia|rtx|radeon|amd/i.test(s.name) && /gpu core|d3d 3d/i.test(s.name) && s.unit === '%') ||
+      pickFreshestSensor((s) => /gpu core|d3d 3d/i.test(s.name) && s.unit === '%') ||
+      pickFreshestSensor((s) => s.category === 'Gpu' && s.unit === '%'),
     [sensors]
   );
 
@@ -231,6 +304,8 @@ export function DeviceDetailPage() {
         period,
       }),
     enabled: Boolean(id) && Boolean(cpuSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const memorySeriesQuery = useQuery({
@@ -241,6 +316,8 @@ export function DeviceDetailPage() {
         period,
       }),
     enabled: Boolean(id) && Boolean(memorySensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const tempSeriesQuery = useQuery({
@@ -251,6 +328,8 @@ export function DeviceDetailPage() {
         period,
       }),
     enabled: Boolean(id) && Boolean(tempSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const diskSeriesQuery = useQuery({
@@ -261,6 +340,44 @@ export function DeviceDetailPage() {
         period,
       }),
     enabled: Boolean(id) && Boolean(diskSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const netUploadSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'net-upload', netUploadSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: netUploadSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(netUploadSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const diskReadSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'disk-read', diskReadSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: diskReadSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(diskReadSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const gpuUsageSeriesQuery = useQuery({
+    queryKey: ['device-telemetry', id, 'gpu-usage', gpuUsageSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${id}/timeseries`, {
+        sensorId: gpuUsageSensor?.id,
+        period,
+      }),
+    enabled: Boolean(id) && Boolean(gpuUsageSensor?.id),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const detectedInventoryQuery = useQuery({
@@ -271,7 +388,7 @@ export function DeviceDetailPage() {
       );
       return res?.components ?? [];
     },
-    enabled: Boolean(id) && activeTab === 'inventory',
+    enabled: Boolean(id),
   });
 
   const officialInventoryQuery = useQuery({
@@ -282,7 +399,7 @@ export function DeviceDetailPage() {
       );
       return { approved: Boolean(res?.approved), components: res?.components ?? [] };
     },
-    enabled: Boolean(id) && activeTab === 'inventory',
+    enabled: Boolean(id),
   });
 
   const softwareQuery = useQuery({
@@ -294,6 +411,31 @@ export function DeviceDetailPage() {
       return Array.isArray(res) ? res : res?.items ?? [];
     },
     enabled: Boolean(id) && activeTab === 'software',
+  });
+
+  const localUsersQuery = useQuery({
+    queryKey: ['device-local-users', id],
+    queryFn: async () => {
+      const res = await api.get<
+        Array<{
+          id?: string;
+          username?: string;
+          userName?: string;
+          fullName?: string | null;
+          description?: string | null;
+          isAdmin?: boolean;
+          isEnabled?: boolean;
+          isDeleted?: boolean;
+          passwordRequired?: boolean | null;
+          sid?: string | null;
+          lastSeenAtUtc?: string | null;
+          collectedAtUtc?: string | null;
+          deletedAtUtc?: string | null;
+        }>
+      >(`/api/v1/devices/${id}/local-users`);
+      return Array.isArray(res) ? res : [];
+    },
+    enabled: Boolean(id) && activeTab === 'users',
   });
 
   const serverRolesQuery = useQuery({
@@ -314,7 +456,36 @@ export function DeviceDetailPage() {
       return Array.isArray(res) ? res : [];
     },
     enabled: Boolean(id) && activeTab === 'events',
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
+
+  const [eventAiResults, setEventAiResults] = useState<Record<string, EventAiAnalysisResult>>({});
+  const [eventAiLoading, setEventAiLoading] = useState<Record<string, boolean>>({});
+  const [eventAiErrors, setEventAiErrors] = useState<Record<string, string>>({});
+  const [eventAiExpanded, setEventAiExpanded] = useState<Record<string, boolean>>({});
+
+  const handleAnalyzeEventWithAi = async (eventId: string) => {
+    if (eventAiLoading[eventId]) return;
+    setEventAiLoading((prev) => ({ ...prev, [eventId]: true }));
+    setEventAiErrors((prev) => {
+      const next = { ...prev };
+      delete next[eventId];
+      return next;
+    });
+    setEventAiExpanded((prev) => ({ ...prev, [eventId]: true }));
+    try {
+      const res = await api.post<EventAiAnalysisResult>(`/api/v1/events/${eventId}/analyze-ai`);
+      setEventAiResults((prev) => ({ ...prev, [eventId]: res }));
+    } catch (err) {
+      setEventAiErrors((prev) => ({
+        ...prev,
+        [eventId]: err instanceof ApiError ? err.message : 'Não foi possível analisar o evento com IA.',
+      }));
+    } finally {
+      setEventAiLoading((prev) => ({ ...prev, [eventId]: false }));
+    }
+  };
 
   const changesQuery = useQuery({
     queryKey: ['device-changes', id],
@@ -455,18 +626,42 @@ export function DeviceDetailPage() {
     },
   });
 
+  const formatTimeOnly = (iso?: string | null): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  };
+
   const buildTimeSeriesOption = (
     title: string,
     points: TelemetryPoint[],
     unit: string,
     color: string
   ): echarts.EChartsOption => ({
-    tooltip: { trigger: 'axis' },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params];
+        const first = list[0] as { dataIndex?: number; value?: number | null; marker?: string } | undefined;
+        const idx = first?.dataIndex ?? -1;
+        const pt = idx >= 0 ? points[idx] : undefined;
+        const val = first?.value != null ? `${Number(first.value).toFixed(1)} ${unit}` : '—';
+        const fullDate = pt ? formatDateTime(pt.timestampUtc) : '';
+        return `${fullDate}<br/>${first?.marker ?? ''}${title}: <b>${val}</b>`;
+      },
+    },
     dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 4 }],
     grid: { left: 16, right: 20, top: 28, bottom: 42, containLabel: true },
     xAxis: {
       type: 'category',
-      data: points.map((p) => formatDateTime(p.timestampUtc)),
+      boundaryGap: false,
+      data: points.map((p) => formatTimeOnly(p.timestampUtc)),
+      axisLabel: {
+        showMinLabel: true,
+        showMaxLabel: true,
+        hideOverlap: true,
+      },
     },
     yAxis: {
       type: 'value',
@@ -489,6 +684,82 @@ export function DeviceDetailPage() {
   const memoryPoints = memorySeriesQuery.data ?? [];
   const tempPoints = tempSeriesQuery.data ?? [];
   const diskPoints = diskSeriesQuery.data ?? [];
+  const netUploadPoints = netUploadSeriesQuery.data ?? [];
+  const diskReadPoints = diskReadSeriesQuery.data ?? [];
+  const gpuUsagePoints = gpuUsageSeriesQuery.data ?? [];
+
+  const toMBps = (bytesPerSec?: number | null): number | null =>
+    bytesPerSec == null ? null : Number((bytesPerSec / (1024 * 1024)).toFixed(1));
+
+  const diskReadDisplayPoints = useMemo<TelemetryPoint[]>(() => {
+    if (diskReadSensor?.unit !== 'B/s') return diskReadPoints;
+    return diskReadPoints.map((p) => ({
+      ...p,
+      value: toMBps(p.value ?? (p as TelemetryPoint & { avgValue?: number | null }).avgValue ?? null),
+    }));
+  }, [diskReadPoints, diskReadSensor?.unit]);
+
+  const toMbps = (bytesPerSec?: number | null): number | null =>
+    bytesPerSec == null ? null : Number(((bytesPerSec * 8) / 1_000_000).toFixed(2));
+
+  const networkThroughputOption = useMemo<echarts.EChartsOption>(() => {
+    const basePoints = diskPoints.length >= netUploadPoints.length ? diskPoints : netUploadPoints;
+    const dlData = diskPoints.map((p) => toMbps(p.value ?? (p as TelemetryPoint & { avgValue?: number | null }).avgValue ?? null));
+    const ulData = netUploadPoints.map((p) => toMbps(p.value ?? (p as TelemetryPoint & { avgValue?: number | null }).avgValue ?? null));
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const idx = first?.dataIndex ?? -1;
+          const pt = idx >= 0 ? basePoints[idx] : undefined;
+          const fullDate = pt ? formatDateTime(pt.timestampUtc) : '';
+          const lines = list.map((item) => {
+            const it = item as { seriesName?: string; value?: number | null; marker?: string };
+            const v = it.value != null ? `${Number(it.value).toFixed(2)} Mbps` : '—';
+            return `${it.marker ?? ''}${it.seriesName}: <b>${v}</b>`;
+          });
+          return [fullDate, ...lines].join('<br/>');
+        },
+      },
+      legend: { top: 0, right: 8, textStyle: { fontSize: 11 } },
+      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 4 }],
+      grid: { left: 16, right: 20, top: 32, bottom: 42, containLabel: true },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: basePoints.map((p) => formatTimeOnly(p.timestampUtc)),
+        axisLabel: { showMinLabel: true, showMaxLabel: true, hideOverlap: true },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { formatter: '{value} Mbps' },
+      },
+      series: [
+        {
+          name: 'Download',
+          type: 'line',
+          smooth: false,
+          showSymbol: false,
+          lineStyle: { width: 2, color: '#e11d48' },
+          itemStyle: { color: '#e11d48' },
+          areaStyle: { opacity: 0.14, color: '#e11d48' },
+          data: dlData,
+        },
+        {
+          name: 'Upload',
+          type: 'line',
+          smooth: false,
+          showSymbol: false,
+          lineStyle: { width: 1.5, type: 'dashed', color: '#be123c' },
+          itemStyle: { color: '#be123c' },
+          data: ulData,
+        },
+      ],
+    };
+  }, [diskPoints, netUploadPoints]);
 
   const filteredSensorsByTab = useMemo(() => {
     const map: Partial<Record<DeviceTabId, string[]>> = {
@@ -706,44 +977,78 @@ export function DeviceDetailPage() {
         </div>
 
         {/* Quick Metrics Strip */}
-        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-4 lg:grid-cols-6">
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="flex items-center gap-1 text-[11px] text-slate-500">
-              <Cpu className="h-3.5 w-3.5" /> CPU
-            </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(cpuUsage)}</p>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="flex items-center gap-1 text-[11px] text-slate-500">
-              <MemoryStick className="h-3.5 w-3.5" /> Memória
-            </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(memoryUsage)}</p>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="flex items-center gap-1 text-[11px] text-slate-500">
-              <Thermometer className="h-3.5 w-3.5" /> Temp. Máx
-            </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">
-              {formatTemp(device.maxTemperatureC ?? tempSensor?.lastNumericValue)}
-            </p>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="flex items-center gap-1 text-[11px] text-slate-500">
-              <HardDrive className="h-3.5 w-3.5" /> Disco
-            </p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(diskUsage)}</p>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="text-[11px] text-slate-500">Alertas Abertos</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums">
-              {envelope.openAlertsCount ?? device.openAlertsCount ?? 0}
-            </p>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-            <p className="text-[11px] text-slate-500">Agente</p>
-            <p className="mt-1 font-mono text-base font-bold">{agentVersion || '—'}</p>
-          </div>
-        </div>
+        {(() => {
+          const hw = detectedInventoryQuery.data ?? [];
+          const cpuHw = hw.find((c) => c.category === 'Cpu');
+          const memModules = hw.filter((c) => c.category === 'MemoryModule' || c.category === 'Memory');
+          const totalRamBytes = memModules.reduce((acc, m) => acc + (m.capacityBytes ?? 0), 0);
+          const diskHw = hw.find((c) => c.category === 'StorageDrive' || c.category === 'Storage');
+          const cpuSpeedLabel = cpuHw?.speedMhz
+            ? `${(cpuHw.speedMhz / 1000).toFixed(2).replace(/\.00$/, '')} GHz`
+            : null;
+          const cpuSubtitle = [cpuHw?.model || cpuHw?.name, cpuSpeedLabel].filter(Boolean).join(' · ');
+          const memSubtitle = totalRamBytes > 0 ? `${formatBytes(totalRamBytes)} instalados` : null;
+          const diskSubtitle = [
+            diskHw?.model || diskHw?.name,
+            diskHw?.capacityBytes ? formatBytes(diskHw.capacityBytes) : null,
+          ].filter(Boolean).join(' · ');
+
+          return (
+            <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <Cpu className="h-3.5 w-3.5" /> CPU
+                </p>
+                <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(cpuUsage)}</p>
+                {cpuSubtitle && (
+                  <p className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400" title={cpuSubtitle}>
+                    {cpuSubtitle}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <MemoryStick className="h-3.5 w-3.5" /> Memória
+                </p>
+                <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(memoryUsage)}</p>
+                {memSubtitle && (
+                  <p className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400" title={memSubtitle}>
+                    {memSubtitle}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <Thermometer className="h-3.5 w-3.5" /> Temp. Máx
+                </p>
+                <p className="mt-1 font-mono text-base font-bold tabular-nums">
+                  {formatTemp(device.maxTemperatureC ?? tempSensor?.lastNumericValue)}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <HardDrive className="h-3.5 w-3.5" /> Disco
+                </p>
+                <p className="mt-1 font-mono text-base font-bold tabular-nums">{formatPercent(diskUsage)}</p>
+                {diskSubtitle && (
+                  <p className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400" title={diskSubtitle}>
+                    {diskSubtitle}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Alertas Abertos</p>
+                <p className="mt-1 font-mono text-base font-bold tabular-nums">
+                  {envelope.openAlertsCount ?? device.openAlertsCount ?? 0}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Agente</p>
+                <p className="mt-1 font-mono text-base font-bold">{agentVersion || '—'}</p>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Organized Tabs */}
@@ -810,22 +1115,73 @@ export function DeviceDetailPage() {
               )}
             </div>
             <div className="iw-card p-5">
-              <h2 className="mb-2 text-sm font-semibold text-slate-900 dark:text-white">
-                Atividade de Armazenamento / Rede ({period})
-              </h2>
-              {diskPoints.length > 0 ? (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Taxa de Transferência de Rede ({period})
+                </h2>
+                <span className="font-mono text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  ↓ {toMbps(diskSensor?.lastNumericValue)?.toFixed(2) ?? '0.00'} Mbps · ↑ {toMbps(netUploadSensor?.lastNumericValue)?.toFixed(2) ?? '0.00'} Mbps
+                </span>
+              </div>
+              {diskPoints.length > 0 || netUploadPoints.length > 0 ? (
+                <EChart option={networkThroughputOption} height={250} />
+              ) : (
+                <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
+                  Sem leituras de disco ou rede no período selecionado.
+                </div>
+              )}
+            </div>
+
+            <div className="iw-card p-5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Leitura de Disco ({period})
+                </h2>
+                <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  {diskReadSensor?.unit === 'B/s'
+                    ? `${toMBps(diskReadSensor?.lastNumericValue)?.toFixed(1) ?? '0.0'} MB/s`
+                    : `${formatPercent(diskReadSensor?.lastNumericValue)}`}
+                </span>
+              </div>
+              {diskReadDisplayPoints.length > 0 ? (
                 <EChart
                   option={buildTimeSeriesOption(
-                    diskSensor?.name || 'Armazenamento',
-                    diskPoints,
-                    diskSensor?.unit || '%',
+                    diskReadSensor?.name || 'Leitura de Disco',
+                    diskReadDisplayPoints,
+                    diskReadSensor?.unit === 'B/s' ? 'MB/s' : diskReadSensor?.unit || '%',
                     '#6366f1'
                   )}
                   height={250}
                 />
               ) : (
                 <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
-                  Sem leituras de disco ou rede no período selecionado.
+                  Sem leituras de disco no período selecionado.
+                </div>
+              )}
+            </div>
+
+            <div className="iw-card p-5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Uso da GPU ({period})
+                </h2>
+                <span className="font-mono text-[11px] font-semibold text-violet-600 dark:text-violet-400">
+                  {formatPercent(gpuUsageSensor?.lastNumericValue)}
+                </span>
+              </div>
+              {gpuUsagePoints.length > 0 ? (
+                <EChart
+                  option={buildTimeSeriesOption(
+                    gpuUsageSensor?.name || 'Uso da GPU',
+                    gpuUsagePoints,
+                    '%',
+                    '#8b5cf6'
+                  )}
+                  height={250}
+                />
+              ) : (
+                <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
+                  Sem leituras de GPU no período selecionado.
                 </div>
               )}
             </div>
@@ -996,63 +1352,256 @@ export function DeviceDetailPage() {
         </div>
       )}
 
-      {activeTab === 'security' && (
-        <div className="iw-card p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <Shield className="h-4 w-4 text-brand-600" />
-            <h2 className="text-sm font-semibold">Postura de Segurança do Endpoint</h2>
-          </div>
-          <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <dt className="text-xs text-slate-500">Antivírus / EDR</dt>
-              <dd className="mt-0.5 font-medium">
-                {posture?.antivirusName
-                  ? `${posture.antivirusName} (${posture.antivirusEnabled ? 'Ativo' : 'Desativado'})`
-                  : device.antivirusStatus || 'Não reportado'}
-              </dd>
+      {activeTab === 'users' && (
+        localUsersQuery.isLoading ? (
+          <LoadingState />
+        ) : localUsersQuery.isError ? (
+          <ErrorState
+            description="Não foi possível carregar os usuários locais deste equipamento."
+            onRetry={() => void localUsersQuery.refetch()}
+          />
+        ) : (() => {
+          const users = localUsersQuery.data ?? [];
+          if (users.length === 0) {
+            return (
+              <EmptyState
+                title="Nenhum usuário local coletado"
+                description="O agente v1.0.27 enviará os usuários locais no próximo ciclo de coleta."
+              />
+            );
+          }
+
+          const totalActive = users.filter((u) => !u.isDeleted && u.isEnabled !== false).length;
+          const totalAdmins = users.filter((u) => !u.isDeleted && u.isAdmin).length;
+          const totalDeleted = users.filter((u) => Boolean(u.isDeleted)).length;
+
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="iw-card p-4">
+                  <div className="text-xs text-slate-500">Total Ativos</div>
+                  <div className="mt-1 text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {totalActive}
+                  </div>
+                </div>
+                <div className="iw-card p-4">
+                  <div className="text-xs text-slate-500">Administradores</div>
+                  <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                    {totalAdmins}
+                  </div>
+                </div>
+                <div className="iw-card p-4">
+                  <div className="text-xs text-slate-500">Excluídos (Histórico)</div>
+                  <div className="mt-1 text-2xl font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                    {totalDeleted}
+                  </div>
+                </div>
+              </div>
+
+              <div className="iw-card overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
+                    <tr>
+                      <th className="px-4 py-3">Usuário</th>
+                      <th className="px-4 py-3">Nome Completo</th>
+                      <th className="px-4 py-3">Perfil</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Senha Obrigatória</th>
+                      <th className="px-4 py-3">SID</th>
+                      <th className="px-4 py-3">Última Verificação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {users.map((u, idx) => {
+                      const username = u.username || u.userName || '—';
+                      const isDeleted = Boolean(u.isDeleted);
+                      const isEnabled = !isDeleted && u.isEnabled !== false;
+                      const lastSeen = u.lastSeenAtUtc || u.collectedAtUtc || u.deletedAtUtc;
+                      return (
+                        <tr key={u.id || `${username}-${u.sid || idx}`}>
+                          <td className="px-4 py-2.5 font-medium">{username}</td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                            {u.fullName || '—'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {u.isAdmin ? (
+                              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                Administrador
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                Padrão
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {isDeleted ? (
+                              <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+                                Excluído
+                              </span>
+                            ) : isEnabled ? (
+                              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                Ativo
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                Desativado
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs">
+                            {u.passwordRequired === null || u.passwordRequired === undefined
+                              ? '—'
+                              : u.passwordRequired
+                                ? 'Sim'
+                                : 'Não'}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs text-slate-500">
+                            {u.sid || '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-500">
+                            {lastSeen ? formatDateTime(lastSeen) : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div>
-              <dt className="text-xs text-slate-500">Firewall Windows</dt>
-              <dd className="mt-0.5 font-medium">
-                {posture?.firewallEnabled ?? device.firewallEnabled === undefined
-                  ? '—'
-                  : (posture?.firewallEnabled ?? device.firewallEnabled)
-                    ? 'Ativo'
-                    : 'Desativado'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Criptografia BitLocker</dt>
-              <dd className="mt-0.5 font-medium">
-                {posture?.bitLockerStatus ||
-                  (posture?.bitLockerEnabled !== undefined && posture?.bitLockerEnabled !== null
-                    ? posture.bitLockerEnabled
-                      ? 'Protegido'
-                      : 'Desativado'
-                    : device.bitLockerStatus || 'Não reportado')}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Módulo TPM</dt>
-              <dd className="mt-0.5 font-mono">{posture?.tpmVersion || device.tpmVersion || 'Não detectado'}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Secure Boot</dt>
-              <dd className="mt-0.5 font-medium">
-                {(posture?.secureBootEnabled ?? device.secureBootEnabled) == null
-                  ? '—'
-                  : (posture?.secureBootEnabled ?? device.secureBootEnabled)
-                    ? 'Habilitado'
-                    : 'Desabilitado'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500">Patches Pendentes</dt>
-              <dd className="mt-0.5 font-mono">{posture?.pendingUpdatesCount ?? device.pendingUpdatesCount ?? 0}</dd>
-            </div>
-          </dl>
-        </div>
+          );
+        })()
       )}
+
+      {activeTab === 'security' && (() => {
+        const p = posture as (typeof posture & {
+          antivirusProduct?: string | null;
+          firewallDomainEnabled?: boolean | null;
+          firewallPrivateEnabled?: boolean | null;
+          firewallPublicEnabled?: boolean | null;
+          bitLockerProtectionStatus?: string | null;
+          pendingWindowsUpdatesCount?: number | null;
+        }) | undefined;
+
+        const avActive = p?.antivirusEnabled ?? (device.antivirusStatus ? /ativ|enabled|ok|prot/i.test(device.antivirusStatus) : undefined);
+        const avName = p?.antivirusProduct || p?.antivirusName || device.antivirusStatus || 'Microsoft Defender Antivirus';
+
+        const fwDomain = p?.firewallDomainEnabled;
+        const fwPrivate = p?.firewallPrivateEnabled;
+        const fwPublic = p?.firewallPublicEnabled;
+        const hasFwProfiles = fwDomain != null || fwPrivate != null || fwPublic != null;
+        const fwActive = hasFwProfiles
+          ? Boolean(fwDomain) && Boolean(fwPrivate) && Boolean(fwPublic)
+          : (p?.firewallEnabled ?? device.firewallEnabled);
+        const fwProfilesLabel = hasFwProfiles
+          ? `Domínio: ${fwDomain ? 'Ativo' : 'Off'} · Privado: ${fwPrivate ? 'Ativo' : 'Off'} · Público: ${fwPublic ? 'Ativo' : 'Off'}`
+          : (fwActive == null ? 'Não reportado' : fwActive ? 'Proteção de rede ativa' : 'Firewall desativado!');
+
+        const blActive = p?.bitLockerEnabled ?? (p?.bitLockerStatus ? /prot|ativ|on|encrypt/i.test(p.bitLockerStatus) : undefined);
+        const blLabel = p?.bitLockerProtectionStatus || p?.bitLockerStatus || device.bitLockerStatus || (blActive ? 'Protegido' : 'Desativado');
+        const sbActive = p?.secureBootEnabled ?? device.secureBootEnabled;
+        const tpmLabel = p?.tpmVersion || device.tpmVersion || 'Não detectado';
+        const pendingPatches = p?.pendingWindowsUpdatesCount ?? p?.pendingUpdatesCount ?? device.pendingUpdatesCount ?? 0;
+
+        const checks = [
+          { ok: avActive === true, known: avActive != null, weight: 35 },
+          { ok: fwActive === true, known: fwActive != null, weight: 35 },
+          { ok: blActive === true, known: blActive != null, weight: 10 },
+          { ok: sbActive === true, known: sbActive != null, weight: 10 },
+          { ok: tpmLabel !== 'Não detectado', known: true, weight: 10 },
+        ];
+        const knownWeight = checks.filter((c) => c.known).reduce((a, c) => a + c.weight, 0);
+        const earnedWeight = checks.filter((c) => c.known && c.ok).reduce((a, c) => a + c.weight, 0);
+        const secScore = knownWeight > 0 ? Math.round((earnedWeight / knownWeight) * 100) : 0;
+
+        const overall =
+          avActive === false || fwActive === false
+            ? { label: 'Crítico — Ação Necessária', cls: 'border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200', badge: 'bg-red-600 text-white' }
+            : secScore >= 80
+              ? { label: 'Protegido', cls: 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200', badge: 'bg-emerald-600 text-white' }
+              : { label: 'Atenção', cls: 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200', badge: 'bg-amber-600 text-white' };
+
+        const statusBadge = (val: boolean | undefined | null, trueText = 'Ativo', falseText = 'Desativado') => {
+          if (val == null) return <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">Não reportado</span>;
+          return val
+            ? <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">{trueText}</span>
+            : <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">{falseText}</span>;
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className={cn('flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5', overall.cls)}>
+              <div className="flex items-center gap-3">
+                <div className={cn('flex h-11 w-11 items-center justify-center rounded-xl', overall.badge)}>
+                  <Shield className="h-6 w-6" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide opacity-80">Status de Segurança Geral</p>
+                  <h2 className="text-lg font-bold">{overall.label}</h2>
+                </div>
+              </div>
+              <div className="text-right">
+                <p className="text-xs opacity-80">Pontuação de Proteção</p>
+                <p className="font-mono text-2xl font-bold tabular-nums">{secScore}/100</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="iw-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-500">Antivírus / EDR</p>
+                  {statusBadge(avActive)}
+                </div>
+                <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  {avName}
+                </p>
+              </div>
+
+              <div className="iw-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-500">Firewall do Windows</p>
+                  {statusBadge(fwActive)}
+                </div>
+                <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {fwProfilesLabel}
+                </p>
+              </div>
+
+              <div className="iw-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-500">Criptografia BitLocker</p>
+                  {statusBadge(blActive, 'Protegido', 'Desativado')}
+                </div>
+                <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  {blLabel}
+                </p>
+              </div>
+
+              <div className="iw-card p-4">
+                <p className="text-xs font-medium text-slate-500">Módulo TPM</p>
+                <p className="mt-2 font-mono text-sm font-semibold text-slate-900 dark:text-white">{tpmLabel}</p>
+              </div>
+
+              <div className="iw-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-500">Secure Boot</p>
+                  {statusBadge(sbActive, 'Habilitado', 'Desabilitado')}
+                </div>
+                <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  {sbActive == null ? 'Não reportado' : sbActive ? 'Inicialização segura ativa' : 'Desabilitado na BIOS'}
+                </p>
+              </div>
+
+              <div className="iw-card p-4">
+                <p className="text-xs font-medium text-slate-500">Patches Pendentes</p>
+                <p className="mt-2 font-mono text-sm font-semibold text-slate-900 dark:text-white">{pendingPatches}</p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeTab === 'processes' && <ProcessListPanel deviceId={device.id} />}
 
       {activeTab === 'services' && (
         serverRolesQuery.isLoading ? <LoadingState /> :
@@ -1095,17 +1644,166 @@ export function DeviceDetailPage() {
                   <th className="px-4 py-3">Nível</th>
                   <th className="px-4 py-3">Origem</th>
                   <th className="px-4 py-3">Mensagem</th>
+                  <th className="px-4 py-3 text-right">Análise IA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {eventsQuery.data!.map((ev) => (
-                  <tr key={ev.id}>
-                    <td className="px-4 py-2.5 text-xs whitespace-nowrap">{formatDateTime(ev.occurredAtUtc)}</td>
-                    <td className="px-4 py-2.5 text-xs font-semibold">{ev.level}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{ev.source}</td>
-                    <td className="px-4 py-2.5 text-xs">{ev.message}</td>
-                  </tr>
-                ))}
+                {eventsQuery.data!.map((ev) => {
+                  const aiResult = eventAiResults[ev.id];
+                  const aiLoading = Boolean(eventAiLoading[ev.id]);
+                  const aiError = eventAiErrors[ev.id];
+                  const isExpanded = Boolean(eventAiExpanded[ev.id]);
+
+                  return (
+                    <Fragment key={ev.id}>
+                      <tr>
+                        <td className="px-4 py-2.5 text-xs whitespace-nowrap">{formatDateTime(ev.occurredAtUtc)}</td>
+                        <td className="px-4 py-2.5 text-xs font-semibold">{ev.level ?? ev.severity}</td>
+                        <td className="px-4 py-2.5 font-mono text-xs">{ev.source}</td>
+                        <td className="px-4 py-2.5 text-xs">{ev.message}</td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (aiResult && !isExpanded) {
+                                setEventAiExpanded((prev) => ({ ...prev, [ev.id]: true }));
+                              } else {
+                                void handleAnalyzeEventWithAi(ev.id);
+                              }
+                            }}
+                            disabled={aiLoading}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1.5 text-xs font-semibold text-brand-700 transition hover:bg-brand-100 disabled:opacity-60 dark:border-brand-800/80 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
+                          >
+                            {aiLoading ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Analisando...
+                              </>
+                            ) : (
+                              <>
+                                <Sparkles className="h-3.5 w-3.5" />
+                                {aiResult ? 'Reanalisar IA' : 'Analisar com IA'}
+                              </>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (aiLoading || aiError || aiResult) && (
+                        <tr className="bg-slate-50/70 dark:bg-slate-900/60">
+                          <td colSpan={5} className="px-4 py-3.5">
+                            {aiLoading && (
+                              <div className="flex items-center gap-2.5 text-xs text-brand-700 dark:text-brand-300">
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                <span>Analisando evento com Inteligência Artificial para identificar causa raiz e passos de solução...</span>
+                              </div>
+                            )}
+
+                            {!aiLoading && aiError && (
+                              <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                                <div className="flex items-center gap-2">
+                                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                                  <span>{aiError}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setEventAiExpanded((prev) => ({ ...prev, [ev.id]: false }))}
+                                  className="text-xs underline"
+                                >
+                                  Fechar
+                                </button>
+                              </div>
+                            )}
+
+                            {!aiLoading && aiResult && (
+                              <div className="space-y-3 rounded-xl border border-brand-200/80 bg-white p-4 shadow-sm dark:border-brand-800/60 dark:bg-slate-950/80">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                                    <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                                      Diagnóstico e Solução (IA)
+                                    </span>
+                                    <span className="rounded-full border border-brand-200 bg-brand-50 px-2 py-0.5 text-[11px] font-medium text-brand-700 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300">
+                                      {aiResult.provider}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEventAiExpanded((prev) => ({ ...prev, [ev.id]: false }))}
+                                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                                  >
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                    Recolher
+                                  </button>
+                                </div>
+
+                                <div className="grid gap-3 md:grid-cols-3">
+                                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900/70">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                      Resumo do Problema
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-800 dark:text-slate-200">{aiResult.summary}</p>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900/70">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                      Causa Raiz Provável
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-800 dark:text-slate-200">{aiResult.probableRootCause}</p>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900/70">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                      Impacto
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-800 dark:text-slate-200">{aiResult.impactAssessment}</p>
+                                  </div>
+                                </div>
+
+                                {aiResult.resolutionSteps.length > 0 && (
+                                  <div>
+                                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                                      Como Resolver (Passo a Passo)
+                                    </p>
+                                    <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-xs text-slate-700 dark:text-slate-300">
+                                      {aiResult.resolutionSteps.map((step, idx) => (
+                                        <li key={idx}>{step}</li>
+                                      ))}
+                                    </ol>
+                                  </div>
+                                )}
+
+                                {aiResult.preventionTips.length > 0 && (
+                                  <div>
+                                    <p className="text-xs font-semibold text-slate-900 dark:text-white">Prevenção</p>
+                                    <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-slate-600 dark:text-slate-400">
+                                      {aiResult.preventionTips.map((tip, idx) => (
+                                        <li key={idx}>{tip}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+
+                                {aiResult.notice && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <span>{aiResult.notice}</span>
+                                    {!aiResult.usedExternalAi && (
+                                      <button
+                                        type="button"
+                                        onClick={() => navigate('/settings')}
+                                        className="font-semibold text-brand-600 hover:underline dark:text-brand-400"
+                                      >
+                                        Configurar IA →
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1191,33 +1889,44 @@ export function DeviceDetailPage() {
       )}
 
       {activeTab === 'software' && (
-        softwareQuery.isLoading ? <LoadingState /> :
-        (softwareQuery.data?.length ?? 0) === 0 ? (
-          <EmptyState title="Nenhum software coletado" description="Aguardando inventário de aplicativos instalados." />
-        ) : (
-          <div className="iw-card overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
-                <tr>
-                  <th className="px-4 py-3">Software</th>
-                  <th className="px-4 py-3">Fornecedor</th>
-                  <th className="px-4 py-3">Versão</th>
-                  <th className="px-4 py-3">Instalação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {softwareQuery.data!.map((sw) => (
-                  <tr key={sw.id}>
-                    <td className="px-4 py-2.5 font-medium">{sw.name}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-500">{sw.publisher || '—'}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs">{sw.version || '—'}</td>
-                    <td className="px-4 py-2.5 text-xs">{sw.installDate || '—'}</td>
+        <div className="space-y-6">
+          {!isClientPortal && (
+            <DevicePatchesSoftwareTab deviceId={device.id} companyId={device.companyId} />
+          )}
+
+          {softwareQuery.isLoading ? <LoadingState /> :
+          (softwareQuery.data?.length ?? 0) === 0 ? (
+            <EmptyState title="Nenhum software coletado" description="Aguardando inventário de aplicativos instalados." />
+          ) : (
+            <div className="iw-card overflow-x-auto">
+              <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Softwares Instalados ({softwareQuery.data!.length})
+                </h3>
+              </div>
+              <table className="w-full text-left text-sm">
+                <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50">
+                  <tr>
+                    <th className="px-4 py-3">Software</th>
+                    <th className="px-4 py-3">Fornecedor</th>
+                    <th className="px-4 py-3">Versão</th>
+                    <th className="px-4 py-3">Instalação</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {softwareQuery.data!.map((sw) => (
+                    <tr key={sw.id}>
+                      <td className="px-4 py-2.5 font-medium">{sw.name}</td>
+                      <td className="px-4 py-2.5 text-xs text-slate-500">{sw.publisher || '—'}</td>
+                      <td className="px-4 py-2.5 font-mono text-xs">{sw.version || '—'}</td>
+                      <td className="px-4 py-2.5 text-xs">{sw.installDate || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {activeTab === 'changes' && (
@@ -1444,6 +2153,18 @@ export function DeviceDetailPage() {
         </div>
       )}
 
+      {activeTab === 'terminal' && !isClientPortal && (
+        <DeviceTerminalPowerTab deviceId={device.id} companyId={device.companyId} />
+      )}
+
+      {activeTab === 'scripts' && !isClientPortal && (
+        <DeviceScriptsTab deviceId={device.id} companyId={device.companyId} />
+      )}
+
+      {activeTab === 'backups' && (
+        <DeviceBackupsTab deviceId={device.id} />
+      )}
+
       {/* Modal rápido Renomear Equipamento */}
       <Modal
         open={renameModalOpen}
@@ -1518,6 +2239,88 @@ export function DeviceDetailPage() {
           </div>
         </form>
       </Modal>
+    </div>
+  );
+}
+
+function DeviceBackupsTab({ deviceId }: { deviceId: string }) {
+  const backupsQuery = useQuery({
+    queryKey: ['device-backups', deviceId],
+    queryFn: async () => {
+      const res = await api.get<BackupJobItem[] | { items: BackupJobItem[] }>(
+        `/api/v1/backups?deviceId=${encodeURIComponent(deviceId)}`
+      );
+      const list = Array.isArray(res) ? res : res?.items ?? [];
+      return list.filter((item) => !item.deviceId || item.deviceId === deviceId);
+    },
+    enabled: Boolean(deviceId),
+  });
+
+  if (backupsQuery.isLoading) {
+    return <LoadingState message="Carregando rotinas de backup do equipamento..." />;
+  }
+
+  if (backupsQuery.isError) {
+    return <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />;
+  }
+
+  const items = backupsQuery.data ?? [];
+
+  if (items.length === 0) {
+    return (
+      <EmptyState
+        title="Nenhuma rotina de backup cadastrada"
+        description="Quando este equipamento reportar rotinas de backup (Windows Server Backup, Veeam, SQL ou provedores integrados), o status será exibido aqui."
+        icon={<DatabaseBackup className="h-6 w-6" />}
+      />
+    );
+  }
+
+  return (
+    <div className="iw-card overflow-x-auto">
+      <table className="w-full text-left text-sm">
+        <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/50 dark:text-slate-400">
+          <tr>
+            <th className="px-4 py-3">Rotina / Provedor</th>
+            <th className="px-4 py-3">Status</th>
+            <th className="px-4 py-3">Última Execução</th>
+            <th className="px-4 py-3">Volume</th>
+            <th className="px-4 py-3">Detalhes</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+          {items.map((b) => {
+            const tone =
+              b.lastStatus === 'Success'
+                ? 'success'
+                : b.lastStatus === 'Warning'
+                  ? 'warning'
+                  : b.lastStatus === 'Failed'
+                    ? 'danger'
+                    : 'neutral';
+            return (
+              <tr key={b.id}>
+                <td className="px-4 py-3">
+                  <div className="font-medium text-slate-900 dark:text-white">{b.jobName}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{b.provider}</div>
+                </td>
+                <td className="px-4 py-3">
+                  <SemanticBadge tone={tone}>{b.lastStatus || 'Desconhecido'}</SemanticBadge>
+                </td>
+                <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
+                  {b.lastRunAtUtc ? formatDateTime(b.lastRunAtUtc) : '—'}
+                </td>
+                <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
+                  {b.sizeBytes != null ? formatBytes(b.sizeBytes) : '—'}
+                </td>
+                <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  {b.message || '—'}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

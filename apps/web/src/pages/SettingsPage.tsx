@@ -1,16 +1,30 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Activity, Building2, CheckCircle2, Globe, RefreshCw, Save, XCircle } from 'lucide-react';
+import {
+  Activity,
+  Building2,
+  CheckCircle2,
+  Globe,
+  KeyRound,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { SemanticBadge } from '@/components/ui/StatusBadge';
 import { AgentIntervalsPanel } from '@/components/settings/AgentIntervalsPanel';
 import type {
+  AiConfigStatus,
   Company,
   MonitoringProfile,
   PlatformObservability,
   PlatformSettings,
   SettingsListResponse,
+  VirusTotalConfigStatus,
 } from '@/types/api';
 
 const DEFAULT_SETTINGS: PlatformSettings = {
@@ -27,6 +41,91 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [message, setMessage] = useState<string | null>(null);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('');
+  const [vtApiKey, setVtApiKey] = useState<string>('');
+  const [vtMessage, setVtMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [aiProvider, setAiProvider] = useState<'Gemini' | 'OpenAI' | 'Grok'>('Gemini');
+  const [aiModel, setAiModel] = useState<string>('');
+  const [aiApiKey, setAiApiKey] = useState<string>('');
+  const [aiMessage, setAiMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const aiConfigQuery = useQuery({
+    queryKey: ['settings-ai'],
+    queryFn: () => api.get<AiConfigStatus>('/api/v1/settings/ai'),
+    retry: 1,
+  });
+
+  useEffect(() => {
+    const data = aiConfigQuery.data;
+    if (!data) return;
+    if (data.provider === 'Gemini' || data.provider === 'OpenAI' || data.provider === 'Grok') {
+      setAiProvider(data.provider);
+    }
+    if (data.model !== undefined && data.model !== null) {
+      setAiModel(data.model);
+    }
+  }, [aiConfigQuery.data]);
+
+  const saveAiConfigMutation = useMutation({
+    mutationFn: async () => {
+      return api.put<AiConfigStatus>('/api/v1/settings/ai', {
+        provider: aiProvider,
+        model: aiModel.trim() || null,
+        apiKey: aiApiKey.trim() || null,
+      });
+    },
+    onSuccess: () => {
+      setAiApiKey('');
+      setAiMessage({
+        type: 'success',
+        text: 'Configuração de Inteligência Artificial salva com sucesso.',
+      });
+      void aiConfigQuery.refetch();
+    },
+    onError: (err) => {
+      setAiMessage({
+        type: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível salvar a configuração de Inteligência Artificial.',
+      });
+    },
+  });
+
+  const aiModelPlaceholder =
+    aiProvider === 'OpenAI'
+      ? 'gpt-4o-mini'
+      : aiProvider === 'Grok'
+        ? 'grok-2-latest'
+        : 'gemini-2.5-flash';
+
+  const virusTotalQuery = useQuery({
+    queryKey: ['settings-virustotal'],
+    queryFn: () => api.get<VirusTotalConfigStatus>('/api/v1/settings/virustotal'),
+    retry: 1,
+  });
+
+  const saveVirusTotalMutation = useMutation({
+    mutationFn: async () => {
+      return api.put<VirusTotalConfigStatus>('/api/v1/settings/virustotal', {
+        apiKey: vtApiKey.trim(),
+      });
+    },
+    onSuccess: () => {
+      setVtApiKey('');
+      setVtMessage({
+        type: 'success',
+        text: 'API Key do VirusTotal salva com sucesso. A análise de vírus em processos já está pronta para uso.',
+      });
+      void virusTotalQuery.refetch();
+    },
+    onError: (err) => {
+      setVtMessage({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Não foi possível salvar a API Key do VirusTotal.',
+      });
+    },
+  });
 
   const companiesQuery = useQuery({
     queryKey: ['companies'],
@@ -222,6 +321,220 @@ export function SettingsPage() {
           </div>
         </dl>
       </div>
+
+      {/* Integração VirusTotal (Análise de Vírus em Processos) */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!vtApiKey.trim()) return;
+          saveVirusTotalMutation.mutate();
+        }}
+        className="iw-card max-w-3xl space-y-4 p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-brand-600 dark:text-brand-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Integração VirusTotal (Análise de Vírus em Processos)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Consulte a reputação dos processos em execução usando a API gratuita do{' '}
+                <a
+                  href="https://www.virustotal.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-brand-600 underline decoration-brand-400/60 underline-offset-2 hover:text-brand-700 dark:text-brand-400"
+                >
+                  virustotal.com
+                </a>
+                .
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {virusTotalQuery.data?.configured ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Configurada
+                {virusTotalQuery.data.maskedKey && (
+                  <span className="font-mono text-[11px] opacity-85">
+                    ({virusTotalQuery.data.maskedKey})
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                <KeyRound className="h-3.5 w-3.5" />
+                Não configurada
+              </span>
+            )}
+          </div>
+        </div>
+
+        {vtMessage && (
+          <div
+            className={
+              vtMessage.type === 'success'
+                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
+                : 'rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200'
+            }
+          >
+            {vtMessage.text}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <label htmlFor="virustotal-api-key" className="iw-label">
+              API Key do VirusTotal
+            </label>
+            <input
+              id="virustotal-api-key"
+              type="password"
+              autoComplete="off"
+              value={vtApiKey}
+              onChange={(e) => setVtApiKey(e.target.value)}
+              placeholder={
+                virusTotalQuery.data?.configured
+                  ? 'Cole uma nova API Key para substituir a atual...'
+                  : 'Cole sua API Key gratuita do virustotal.com...'
+              }
+              className="iw-input font-mono text-xs"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saveVirusTotalMutation.isPending || !vtApiKey.trim()}
+            className="iw-btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-xs font-semibold"
+          >
+            <Save className="h-4 w-4" />
+            {saveVirusTotalMutation.isPending ? 'Salvando...' : 'Salvar API Key'}
+          </button>
+        </div>
+
+        <p className="rounded-lg bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-400">
+          O InfraWatch envia apenas o hash SHA-256 dos executáveis (nunca faz upload de arquivos da empresa) e mantém cache local de 24h.
+        </p>
+      </form>
+
+      {/* Inteligência Artificial (Análise de Eventos) */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          saveAiConfigMutation.mutate();
+        }}
+        className="iw-card max-w-3xl space-y-4 p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-brand-600 dark:text-brand-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Inteligência Artificial (Análise de Eventos)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Conecte um provedor de IA para gerar diagnóstico técnico, causa raiz e passo a passo de resolução diretamente na tela de Eventos.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {aiConfigQuery.data?.configured ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Configurada
+                {aiConfigQuery.data.maskedKey && (
+                  <span className="font-mono text-[11px] opacity-85">
+                    ({aiConfigQuery.data.maskedKey})
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                Usando Motor Local
+              </span>
+            )}
+          </div>
+        </div>
+
+        {aiMessage && (
+          <div
+            className={
+              aiMessage.type === 'success'
+                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
+                : 'rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200'
+            }
+          >
+            {aiMessage.text}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ai-provider" className="iw-label">
+              Provedor de IA
+            </label>
+            <select
+              id="ai-provider"
+              value={aiProvider}
+              onChange={(e) => setAiProvider(e.target.value as 'Gemini' | 'OpenAI' | 'Grok')}
+              className="iw-input text-xs"
+            >
+              <option value="Gemini">Gemini (Google Gemini)</option>
+              <option value="OpenAI">OpenAI (ChatGPT)</option>
+              <option value="Grok">Grok (xAI)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ai-model" className="iw-label">
+              Modelo (opcional)
+            </label>
+            <input
+              id="ai-model"
+              type="text"
+              value={aiModel}
+              onChange={(e) => setAiModel(e.target.value)}
+              placeholder={`Ex.: ${aiModelPlaceholder}`}
+              className="iw-input font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <label htmlFor="ai-api-key" className="iw-label">
+              API Key do Provedor
+            </label>
+            <input
+              id="ai-api-key"
+              type="password"
+              autoComplete="off"
+              value={aiApiKey}
+              onChange={(e) => setAiApiKey(e.target.value)}
+              placeholder={
+                aiConfigQuery.data?.configured
+                  ? 'Cole uma nova API Key para substituir a atual (ou deixe em branco para manter)...'
+                  : 'Cole sua API Key do provedor selecionado...'
+              }
+              className="iw-input font-mono text-xs"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saveAiConfigMutation.isPending}
+            className="iw-btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-xs font-semibold"
+          >
+            <Save className="h-4 w-4" />
+            {saveAiConfigMutation.isPending ? 'Salvando...' : 'Salvar Configuração de IA'}
+          </button>
+        </div>
+      </form>
 
       {/* Platform Policies Form */}
       <form

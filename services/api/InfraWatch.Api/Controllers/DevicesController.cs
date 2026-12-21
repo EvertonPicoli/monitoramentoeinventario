@@ -6,6 +6,7 @@ using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Api;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Processes;
 using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -21,7 +22,9 @@ public sealed class DevicesController(
     ITenantContext tenantContext,
     DiagnosticAndHealthService diagnosticService,
     AgentAuthService agentAuthService,
-    AuditService auditService) : ControllerBase
+    AuditService auditService,
+    VirusTotalScanService virusTotalScanService,
+    VictoriaMetricsService victoriaMetrics) : ControllerBase
 {
     private IQueryable<Device> ScopedDevices()
     {
@@ -49,6 +52,17 @@ public sealed class DevicesController(
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
+
+        var offlineThreshold = DateTimeOffset.UtcNow.AddSeconds(-90);
+        var staleDevices = await ScopedDevices()
+            .Where(d => d.Status != DeviceStatus.Offline && (!d.LastSeenAtUtc.HasValue || d.LastSeenAtUtc.Value < offlineThreshold))
+            .ToListAsync(ct);
+        if (staleDevices.Count > 0)
+        {
+            foreach (var sd in staleDevices)
+                sd.Status = DeviceStatus.Offline;
+            await db.SaveChangesAsync(ct);
+        }
 
         var query = ScopedDevices();
         if (companyId.HasValue) query = query.Where(d => d.CompanyId == companyId.Value);
@@ -241,16 +255,16 @@ public sealed class DevicesController(
     {
         if (!await DeviceInScopeAsync(id, ct)) return NotFound();
         var now = DateTimeOffset.UtcNow;
-        var (fromUtc, source) = period.ToLowerInvariant() switch
+        var (fromUtc, source, step) = period.ToLowerInvariant() switch
         {
-            "15m" => (now.AddMinutes(-15), "raw"),
-            "1h" => (now.AddHours(-1), "raw"),
-            "6h" => (now.AddHours(-6), "raw"),
-            "24h" => (now.AddHours(-24), "5m"),
-            "7d" => (now.AddDays(-7), "5m"),
-            "30d" => (now.AddDays(-30), "1h"),
-            "90d" => (now.AddDays(-90), "1h"),
-            _ => (now.AddHours(-24), "raw")
+            "15m" => (now.AddMinutes(-15), "raw", "15s"),
+            "1h" => (now.AddHours(-1), "raw", "30s"),
+            "6h" => (now.AddHours(-6), "raw", "60s"),
+            "24h" => (now.AddHours(-24), "5m", "5m"),
+            "7d" => (now.AddDays(-7), "5m", "15m"),
+            "30d" => (now.AddDays(-30), "1h", "1h"),
+            "90d" => (now.AddDays(-90), "1h", "1h"),
+            _ => (now.AddHours(-24), "raw", "5m")
         };
 
         var targetSensorId = sensorId ?? await db.Sensors
@@ -262,6 +276,9 @@ public sealed class DevicesController(
         if (!targetSensorId.HasValue)
             return Ok(Array.Empty<TimeSeriesPointDto>());
 
+        // Leitura direta do banco relacional (SQLite / PostgreSQL).
+        _ = (step, victoriaMetrics);
+
         if (source is "5m" or "1h")
         {
             var aggs = await db.SensorAggregates
@@ -270,18 +287,20 @@ public sealed class DevicesController(
                 .Select(a => new TimeSeriesPointDto(a.BucketStartUtc, a.AvgValue, a.MinValue, a.MaxValue, a.SampleCount))
                 .ToListAsync(ct);
 
-            if (aggs.Count > 0)
+            if (aggs.Count > 0 && (now - aggs[^1].TimestampUtc).TotalMinutes <= 10)
                 return Ok(aggs);
         }
 
-        // Fallback para leituras brutas quando agregados ainda não foram materializados
+        // Fallback para leituras brutas quando agregados ainda não foram materializados.
+        // Busca as 300 leituras MAIS RECENTES e reordena cronologicamente para o gráfico.
         var raw = await db.SensorReadings
             .Where(r => r.DeviceId == id && r.SensorId == targetSensorId.Value && r.CollectedAtUtc >= fromUtc && r.NumericValue != null)
-            .OrderBy(r => r.CollectedAtUtc)
-            .Take(2000)
+            .OrderByDescending(r => r.CollectedAtUtc)
+            .Take(300)
             .Select(r => new TimeSeriesPointDto(r.CollectedAtUtc, r.NumericValue, r.NumericValue, r.NumericValue, 1))
             .ToListAsync(ct);
 
+        raw.Reverse();
         return Ok(raw);
     }
 
@@ -406,6 +425,77 @@ public sealed class DevicesController(
         }
     }
 
+    [HttpGet("{id:guid}/processes")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<ActionResult<DeviceProcessSnapshotDto>> GetProcesses(Guid id, CancellationToken ct)
+    {
+        var device = await ScopedDevices()
+            .AsNoTracking()
+            .Select(d => new { d.Id, d.Hostname, d.DisplayName })
+            .FirstOrDefaultAsync(d => d.Id == id, ct);
+
+        if (device is null) return NotFound();
+
+        var snapshot = await db.DeviceProcessSnapshots
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.DeviceId == id, ct);
+
+        if (snapshot is null)
+        {
+            return Ok(new DeviceProcessSnapshotDto
+            {
+                DeviceId = device.Id,
+                DeviceHostname = device.Hostname,
+                DeviceDisplayName = device.DisplayName,
+                CollectedAtUtc = default,
+                TotalProcessCount = 0,
+                TotalCpuPercent = 0,
+                TotalMemoryBytes = 0,
+                Processes = [],
+                Connections = []
+            });
+        }
+
+        return Ok(new DeviceProcessSnapshotDto
+        {
+            DeviceId = device.Id,
+            DeviceHostname = device.Hostname,
+            DeviceDisplayName = device.DisplayName,
+            CollectedAtUtc = snapshot.CollectedAtUtc,
+            TotalProcessCount = snapshot.TotalProcessCount,
+            TotalCpuPercent = snapshot.TotalCpuPercent,
+            TotalMemoryBytes = snapshot.TotalMemoryBytes,
+            Processes = DeserializeProcesses(snapshot.ProcessesJson),
+            Connections = DeserializeConnections(snapshot.ConnectionsJson)
+        });
+    }
+
+    private static List<RunningProcessDto> DeserializeProcesses(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<RunningProcessDto>>(json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static List<NetworkConnectionDto> DeserializeConnections(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<NetworkConnectionDto>>(json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     [HttpGet("{id:guid}/diagnostics")]
     [RequirePermission(Security.Permissions.DevicesRead)]
     public async Task<IActionResult> GetDiagnostics(Guid id, CancellationToken ct)
@@ -510,5 +600,53 @@ public sealed class DevicesController(
         db.WarrantyRecords.Add(rec);
         await db.SaveChangesAsync(ct);
         return Created(string.Empty, rec);
+    }
+
+    [HttpPost("{id:guid}/processes/scan-virustotal")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<ActionResult<DeviceVirusScanResultDto>> ScanProcessesVirusTotal(
+        Guid id,
+        [FromQuery] int maxLiveLookups = 4,
+        CancellationToken ct = default)
+    {
+        var device = await ScopedDevices().FirstOrDefaultAsync(d => d.Id == id, ct);
+        if (device is null)
+            return NotFound();
+
+        var result = await virusTotalScanService.ScanDeviceProcessesAsync(device, maxLiveLookups, ct);
+        return Ok(result);
+    }
+
+    [HttpGet("{id:guid}/local-users")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> GetLocalUsers(Guid id, CancellationToken ct)
+    {
+        if (!await DeviceInScopeAsync(id, ct))
+            return NotFound();
+
+        var users = await db.DeviceLocalUsers
+            .AsNoTracking()
+            .Where(u => u.DeviceId == id)
+            .OrderBy(u => u.IsRemoved)
+            .ThenByDescending(u => u.IsAdmin)
+            .ThenBy(u => u.Username)
+            .Select(u => new
+            {
+                u.Id,
+                u.DeviceId,
+                u.Username,
+                u.FullName,
+                u.Sid,
+                u.IsEnabled,
+                u.IsAdmin,
+                u.PasswordRequired,
+                u.Description,
+                u.LastSeenAtUtc,
+                u.IsRemoved,
+                u.RemovedAtUtc
+            })
+            .ToListAsync(ct);
+
+        return Ok(users);
     }
 }

@@ -18,7 +18,8 @@ namespace InfraWatch.Api.Controllers;
 public sealed class OperationsController(
     InfraWatchDbContext db,
     ITenantContext tenantContext,
-    AuditService auditService) : ControllerBase
+    AuditService auditService,
+    EventAiAnalysisService eventAiAnalysisService) : ControllerBase
 {
     [HttpGet("events")]
     [RequirePermission(Security.Permissions.DevicesRead)]
@@ -131,6 +132,29 @@ public sealed class OperationsController(
         }).ToList();
 
         return Ok(items);
+    }
+
+    [HttpPost("events/{id:guid}/analyze-ai")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> AnalyzeEventWithAi(Guid id, CancellationToken ct)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.DeviceEvents
+            .Include(e => e.Device)
+            .AsNoTracking()
+            .Where(e => e.Id == id);
+
+        if (tenantContext.TenantId.HasValue && !tenantContext.BypassTenantFilter)
+            query = query.Where(e => e.TenantId == tenantContext.TenantId.Value);
+        if (scopedCompanyId.HasValue)
+            query = query.Where(e => e.Device != null && e.Device.CompanyId == scopedCompanyId.Value);
+
+        var ev = await query.FirstOrDefaultAsync(ct);
+        if (ev is null || ev.Device is null)
+            return NotFound(new { error = "Evento não encontrado ou fora do escopo de acesso." });
+
+        var analysis = await eventAiAnalysisService.AnalyzeEventAsync(ev, ev.Device, ct);
+        return Ok(analysis);
     }
 
     [HttpGet("events/analysis")]
@@ -573,7 +597,7 @@ public sealed class OperationsController(
         CancellationToken ct = default)
     {
         var scopedCompanyId = tenantContext.GetScopedCompanyId();
-        var query = db.AgentInstallations.Include(a => a.Device).AsQueryable();
+        var query = db.AgentInstallations.Include(a => a.Device).ThenInclude(d => d!.Company).AsQueryable();
 
         if (scopedCompanyId.HasValue) query = query.Where(a => a.Device != null && a.Device.CompanyId == scopedCompanyId.Value);
         if (companyId.HasValue) query = query.Where(a => a.Device != null && a.Device.CompanyId == companyId.Value);
@@ -588,6 +612,7 @@ public sealed class OperationsController(
                 DeviceHostname = a.Device != null ? a.Device.Hostname : null,
                 DeviceDisplayName = a.Device != null ? a.Device.DisplayName : null,
                 CompanyId = a.Device != null ? a.Device.CompanyId : (Guid?)null,
+                CompanyName = a.Device != null && a.Device.Company != null ? a.Device.Company.Name : null,
                 DeviceStatus = a.Device != null ? a.Device.Status : (DeviceStatus?)null,
                 a.AgentVersion,
                 a.ConfigVersion,
@@ -606,6 +631,27 @@ public sealed class OperationsController(
             .ToListAsync(ct);
 
         return Ok(items);
+    }
+
+    [HttpDelete("agents/{id:guid}")]
+    [RequirePermission(Security.Permissions.AgentsManage)]
+    public async Task<IActionResult> DeleteAgent(Guid id, CancellationToken ct = default)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var agent = await db.AgentInstallations
+            .Include(a => a.Device)
+            .FirstOrDefaultAsync(a => a.Id == id || a.DeviceId == id, ct);
+
+        if (agent is null)
+            return NotFound(new { message = "Agente não encontrado." });
+
+        if (scopedCompanyId.HasValue && agent.Device != null && agent.Device.CompanyId != scopedCompanyId.Value)
+            return Forbid();
+
+        db.AgentInstallations.Remove(agent);
+        await db.SaveChangesAsync(ct);
+
+        return NoContent();
     }
 
     [HttpGet("disks/health")]
@@ -700,6 +746,44 @@ public sealed class OperationsController(
             UnprotectedBitLockerCount = unprotectedBitLockerCount,
             Disks = disks
         });
+    }
+
+    [HttpGet("processes/summary")]
+    [RequirePermission(Security.Permissions.DevicesRead)]
+    public async Task<IActionResult> ListProcessesSummary(
+        [FromQuery] Guid? companyId,
+        CancellationToken ct = default)
+    {
+        var scopedCompanyId = tenantContext.GetScopedCompanyId();
+        var query = db.DeviceProcessSnapshots
+            .Include(p => p.Device)
+            .AsNoTracking()
+            .AsQueryable();
+
+        if (tenantContext.TenantId.HasValue && !tenantContext.BypassTenantFilter)
+            query = query.Where(p => p.TenantId == tenantContext.TenantId.Value);
+        if (scopedCompanyId.HasValue)
+            query = query.Where(p => p.CompanyId == scopedCompanyId.Value && (p.Device == null || p.Device.CompanyId == scopedCompanyId.Value));
+        if (companyId.HasValue)
+            query = query.Where(p => p.CompanyId == companyId.Value && (p.Device == null || p.Device.CompanyId == companyId.Value));
+
+        var items = await query
+            .OrderByDescending(p => p.TotalCpuPercent)
+            .ThenByDescending(p => p.TotalMemoryBytes)
+            .Select(p => new
+            {
+                p.DeviceId,
+                p.CompanyId,
+                DeviceHostname = p.Device != null ? p.Device.Hostname : null,
+                DeviceDisplayName = p.Device != null ? p.Device.DisplayName : null,
+                p.TotalProcessCount,
+                p.TotalCpuPercent,
+                p.TotalMemoryBytes,
+                p.CollectedAtUtc
+            })
+            .ToListAsync(ct);
+
+        return Ok(items);
     }
 
     private static bool IsAllToken(string value)

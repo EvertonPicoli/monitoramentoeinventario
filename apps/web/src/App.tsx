@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { MotionConfig } from 'framer-motion';
 import { useAuth } from '@/contexts/AuthContext';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { LoginPage } from '@/pages/LoginPage';
@@ -8,6 +9,7 @@ import { DeviceDetailPage } from '@/pages/DeviceDetailPage';
 import { RemoteAccessPage } from '@/pages/RemoteAccessPage';
 import { MonitoringPage } from '@/pages/MonitoringPage';
 import { SensorsPage } from '@/pages/SensorsPage';
+import { ProcessesPage } from '@/pages/ProcessesPage';
 import { AlertsPage } from '@/pages/AlertsPage';
 import { TicketsPage } from '@/pages/TicketsPage';
 import { EventsPage } from '@/pages/EventsPage';
@@ -36,13 +38,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 export function App() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isClientPortal } = useAuth();
 
   return (
-    <Routes>
+    <MotionConfig reducedMotion="user">
+        <Routes>
       <Route
         path="/login"
-        element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />}
+        element={isAuthenticated ? <Navigate to={isClientPortal ? '/devices' : '/'} replace /> : <LoginPage />}
       />
 
       <Route
@@ -63,13 +66,14 @@ export function App() {
         }
       >
         {/* Monitoramento */}
-        <Route index element={<DashboardPage />} />
+        <Route index element={isClientPortal ? <Navigate to="/devices" replace /> : <DashboardPage />} />
         <Route path="devices" element={<DevicesPage />} />
         <Route path="devices/:id" element={<DeviceDetailPage />} />
         <Route path="monitoring" element={<MonitoringPage />} />
         <Route path="sensors" element={<SensorsPage />} />
-        <Route path="alerts" element={<AlertsPage />} />
-        <Route path="tickets" element={<TicketsPage />} />
+        <Route path="processes" element={isClientPortal ? <Navigate to="/devices" replace /> : <ProcessesPage />} />
+        <Route path="alerts" element={isClientPortal ? <Navigate to="/devices" replace /> : <AlertsPage />} />
+        <Route path="tickets" element={isClientPortal ? <Navigate to="/devices" replace /> : <TicketsPage />} />
         <Route path="events" element={<EventsPage />} />
         <Route path="diagnostics" element={<DiagnosticsPage />} />
         <Route path="ai-knowledge" element={<AiKnowledgePage />} />
@@ -84,6 +88,7 @@ export function App() {
         <Route path="warranties" element={<WarrantiesPage />} />
 
         {/* Operações */}
+        <Route path="rmm" element={<Navigate to="/devices" replace />} />
         <Route path="services" element={<ServicesPage />} />
         <Route path="backups" element={<BackupsPage />} />
         <Route path="reports" element={<ReportsPage />} />
@@ -95,7 +100,8 @@ export function App() {
         <Route path="settings" element={<SettingsPage />} />
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+    </MotionConfig>
   );
 }

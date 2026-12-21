@@ -195,6 +195,33 @@ public sealed class AgentVersion : EntityBase
     public DateTimeOffset PublishedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
+public sealed class AgentUpdateRelease : TenantEntityBase
+{
+    [MaxLength(64)]
+    public string Version { get; set; } = string.Empty;
+
+    [MaxLength(260)]
+    public string FileName { get; set; } = string.Empty;
+
+    [MaxLength(500)]
+    public string StorageFileName { get; set; } = string.Empty;
+
+    public long FileSizeBytes { get; set; }
+
+    [MaxLength(128)]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [MaxLength(2000)]
+    public string? Notes { get; set; }
+
+    public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public Guid? UploadedByUserId { get; set; }
+
+    [MaxLength(160)]
+    public string? UploadedByName { get; set; }
+}
+
 public sealed class AuditLog : TenantEntityBase
 {
     public Guid? UserId { get; set; }

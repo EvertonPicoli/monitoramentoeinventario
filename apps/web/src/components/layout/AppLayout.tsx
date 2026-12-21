@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -12,12 +13,11 @@ import {
   ChevronRight,
   ClipboardList,
   Cpu,
-  DatabaseBackup,
-  FileBarChart2,
   FileCheck2,
   GitCompareArrows,
   HardDrive,
   Headset,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -26,7 +26,6 @@ import {
   Radio,
   ScrollText,
   Search,
-  ServerCog,
   Settings,
   ShieldCheck,
   Stethoscope,
@@ -60,12 +59,13 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: 'Monitoramento',
     items: [
-      { label: 'Visão Geral', to: '/', icon: LayoutDashboard },
+      { label: 'Visão Geral', to: '/', icon: LayoutDashboard, distributorOnly: true },
       { label: 'Equipamentos', to: '/devices', icon: Monitor },
       { label: 'Monitoramento', to: '/monitoring', icon: Activity, distributorOnly: true },
       { label: 'Sensores', to: '/sensors', icon: Cpu, distributorOnly: true },
-      { label: 'Alertas', to: '/alerts', icon: Bell },
-      { label: 'Chamados', to: '/tickets', icon: Headset },
+      { label: 'Processos', to: '/processes', icon: Layers, distributorOnly: true },
+      { label: 'Alertas', to: '/alerts', icon: Bell, distributorOnly: true },
+      { label: 'Chamados', to: '/tickets', icon: Headset, distributorOnly: true },
       { label: 'Eventos', to: '/events', icon: ScrollText, distributorOnly: true },
       { label: 'Diagnósticos', to: '/diagnostics', icon: Stethoscope, distributorOnly: true },
       { label: 'IA & Aprendizado', to: '/ai-knowledge', icon: BrainCircuit, distributorOnly: true },
@@ -85,9 +85,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: 'Operações',
     items: [
-      { label: 'Serviços', to: '/services', icon: ServerCog, distributorOnly: true },
-      { label: 'Backups', to: '/backups', icon: DatabaseBackup, distributorOnly: true },
-      { label: 'Relatórios', to: '/reports', icon: FileBarChart2 },
       { label: 'Agentes', to: '/agents', icon: Radio, permission: 'agents.manage', distributorOnly: true },
     ],
   },
@@ -125,6 +122,7 @@ export function AppLayout() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [ticketAlerts, setTicketAlerts] = useState<SupportTicketRealtimeAlert[]>([]);
 
+  const location = useLocation();
   const realtime = useTelemetryHub(true, user?.tenantId);
 
   const companiesQuery = useQuery({
@@ -298,20 +296,30 @@ export function AppLayout() {
                       }
                       className={({ isActive }) =>
                         cn(
-                          'relative flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition',
+                          'relative flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors',
                           collapsed && 'justify-center px-2',
                           isActive
-                            ? 'bg-brand-600 text-white shadow-sm'
+                            ? 'text-white'
                             : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                         )
                       }
                     >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
-                      {showTicketBadge && !collapsed && (
-                        <span
-                          className="relative inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 font-mono text-[10px] font-bold text-white shadow-sm"
-                          title={`${openTicketsCount} chamado(s) aberto(s) · ${unreadTicketMessagesCount} mensagem(ns) não lida(s)`}
+                      {({ isActive }) => (
+                        <>
+                          {isActive && (
+                            <motion.span
+                              layoutId="iw-sidebar-active"
+                              className="absolute inset-0 rounded-lg bg-brand-600 shadow-sm"
+                              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <Icon className="relative z-10 h-4 w-4 shrink-0" />
+                          {!collapsed && <span className="relative z-10 flex-1 truncate">{item.label}</span>}
+                          {showTicketBadge && !collapsed && (
+                            <span
+                              className="relative z-10 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 font-mono text-[10px] font-bold text-white shadow-sm"
+                              title={`${openTicketsCount} chamado(s) aberto(s) · ${unreadTicketMessagesCount} mensagem(ns) não lida(s)`}
                         >
                           <span className="absolute inset-0 animate-ping rounded-full bg-red-500 opacity-50" />
                           <span className="relative">
@@ -320,10 +328,12 @@ export function AppLayout() {
                         </span>
                       )}
                       {showTicketBadge && collapsed && (
-                        <span className="absolute right-2 top-1.5 flex h-2.5 w-2.5">
+                        <span className="absolute right-2 top-1.5 z-10 flex h-2.5 w-2.5">
                           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
                           <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600" />
                         </span>
+                      )}
+                        </>
                       )}
                     </NavLink>
                   </li>
@@ -525,7 +535,14 @@ export function AppLayout() {
 
         {/* Page Body */}
         <main className="flex-1 p-4 lg:p-6">
-          <Outlet />
+          <motion.div
+            key={location.pathname}
+            initial={{ opacity: 0.94, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Outlet />
+          </motion.div>
         </main>
       </div>
 
