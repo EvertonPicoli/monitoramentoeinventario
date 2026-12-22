@@ -58,6 +58,7 @@ export function AgentsPage() {
   const [deployingTarget, setDeployingTarget] = useState<string | null>(null);
   const [deletingAgentId, setDeletingAgentId] = useState<string | null>(null);
   const [deletingReleaseId, setDeletingReleaseId] = useState<string | null>(null);
+  const [agentToDelete, setAgentToDelete] = useState<{ id: string; hostname: string } | null>(null);
 
   const agentsQuery = useQuery({
     queryKey: ['agents', selectedCompanyId],
@@ -170,13 +171,17 @@ export function AgentsPage() {
       await api.delete(`/api/v1/agents/${id}`);
     },
     onSuccess: () => {
+      setAgentToDelete(null);
       setDeployFeedback({
         type: 'success',
-        message: 'Agente excluído da listagem com sucesso.',
+        message: 'Comando de desinstalação enviado. O agente, o computador e todas as suas métricas foram excluídos do sistema.',
       });
       void queryClient.invalidateQueries({ queryKey: ['agents'] });
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) => {
+      setAgentToDelete(null);
       setDeployFeedback({
         type: 'error',
         message: err instanceof Error ? err.message : 'Erro ao excluir agente.',
@@ -543,10 +548,7 @@ export function AgentsPage() {
                           disabled={deleteAgentMutation.isPending}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (!window.confirm(`Deseja realmente excluir o agente "${displayHostname}" da lista?`)) {
-                              return;
-                            }
-                            deleteAgentMutation.mutate(agentKey);
+                            setAgentToDelete({ id: agentKey, hostname: displayHostname });
                           }}
                           title="Excluir agente"
                           className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/50"
@@ -565,6 +567,61 @@ export function AgentsPage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {agentToDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={() => !deleteAgentMutation.isPending && setAgentToDelete(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-agent-title"
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3
+                  id="delete-agent-title"
+                  className="text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  Excluir agente ({agentToDelete.hostname})
+                </h3>
+                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                  Deseja realmente excluir o agente? Isso excluirá o computador e todas as suas métricas do sistema.
+                </p>
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  Um comando de desinstalação silenciosa será enviado para remover o agente da máquina.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleteAgentMutation.isPending}
+                onClick={() => setAgentToDelete(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deleteAgentMutation.isPending}
+                onClick={() => deleteAgentMutation.mutate(agentToDelete.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {deleteAgentMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Excluir Agente
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

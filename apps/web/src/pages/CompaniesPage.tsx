@@ -587,6 +587,37 @@ export function CompaniesPage() {
     enabled: Boolean(tokenModalCompany?.id),
   });
 
+  const enrollmentTokensQuery = useQuery({
+    queryKey: ['company-enrollment-tokens', tokenModalCompany?.id],
+    queryFn: async () => {
+      const res = await api.get<
+        Array<{
+          id: string;
+          tokenPrefix: string;
+          description?: string | null;
+          maxUses: number;
+          usedCount: number;
+          expiresAtUtc: string;
+          isRevoked: boolean;
+          lastUsedAtUtc?: string | null;
+          createdAtUtc: string;
+        }>
+      >(`/api/v1/companies/${tokenModalCompany!.id}/enrollment-tokens`);
+      return Array.isArray(res) ? res : [];
+    },
+    enabled: Boolean(tokenModalCompany?.id),
+  });
+
+  const revokeTokenMutation = useMutation({
+    mutationFn: ({ companyId, tokenId }: { companyId: string; tokenId: string }) =>
+      api.delete(`/api/v1/companies/${companyId}/enrollment-tokens/${tokenId}`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ['company-enrollment-tokens', tokenModalCompany?.id],
+      });
+    },
+  });
+
   const siteBlockQuery = useQuery({
     queryKey: ['rmm-site-block', siteBlockModalCompany?.id],
     queryFn: async () => {
@@ -766,6 +797,9 @@ export function CompaniesPage() {
       }),
     onSuccess: (data) => {
       setGeneratedToken(data);
+      void queryClient.invalidateQueries({
+        queryKey: ['company-enrollment-tokens', tokenModalCompany?.id],
+      });
       setFormError(null);
     },
     onError: (err) => {
@@ -833,11 +867,16 @@ export function CompaniesPage() {
     setReportModalCompany(company);
   };
 
-  const serverUrl = getApiBaseUrl() || window.location.origin;
+  const rawApiUrl = getApiBaseUrl();
+  const serverUrl = rawApiUrl
+    ? rawApiUrl
+    : window.location.port === '5173'
+      ? `${window.location.protocol}//${window.location.hostname}:5050`
+      : window.location.origin;
   const plainTokenValue = generatedToken?.plainToken || generatedToken?.token || '';
   const powershellCommand = generatedToken
     ? generatedToken.installCommand ||
-      `msiexec /i InfraWatch.Agent.msi /qn SERVER_URL="${serverUrl}" ENROLLMENT_TOKEN="${plainTokenValue}"`
+      `msiexec /i "$env:USERPROFILE\\Downloads\\InfraWatchAgent.msi" /qn SERVER_URL="${serverUrl}" ENROLLMENT_TOKEN="${plainTokenValue}"`
     : '';
 
   if (companiesQuery.isLoading) return <LoadingState message="Carregando empresas..." />;
@@ -1216,6 +1255,27 @@ export function CompaniesPage() {
       >
         {!generatedToken ? (
           <div className="space-y-4">
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold">URL do Servidor (detectada automaticamente)</p>
+                  <code className="mt-0.5 block font-mono text-[11px] text-blue-950 dark:text-blue-100">
+                    {serverUrl}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void copyText(serverUrl, 'token')}
+                  className="iw-btn-secondary py-1.5 text-xs"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copiar URL
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-blue-700/90 dark:text-blue-300/80">
+                Em produção atrás de domínio/HTTPS, esta URL é atualizada automaticamente.
+              </p>
+            </div>
             {formError && (
               <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
                 {formError}
@@ -1294,6 +1354,92 @@ export function CompaniesPage() {
                 <KeyRound className="h-4 w-4" />
                 {generateTokenMutation.isPending ? 'Gerando...' : 'Gerar Token Seguro'}
               </button>
+            </div>
+
+            <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+              <div className="mb-2 flex items-center justify-between">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Tokens Gerados ({enrollmentTokensQuery.data?.length ?? 0})
+                </h4>
+              </div>
+              {enrollmentTokensQuery.isLoading ? (
+                <p className="py-4 text-center text-xs text-slate-500">Carregando tokens...</p>
+              ) : (enrollmentTokensQuery.data?.length ?? 0) === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-300 py-4 text-center text-xs text-slate-500 dark:border-slate-700">
+                  Nenhum token gerado para esta empresa ainda.
+                </p>
+              ) : (
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b bg-slate-50 text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/80">
+                      <tr>
+                        <th className="px-3 py-2">Prefixo</th>
+                        <th className="px-3 py-2">Descrição</th>
+                        <th className="px-3 py-2">Uso / Máquinas</th>
+                        <th className="px-3 py-2">Validade</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2 text-right">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {(enrollmentTokensQuery.data ?? []).map((t) => {
+                        const isExpired = new Date(t.expiresAtUtc).getTime() < Date.now();
+                        const isExhausted = t.usedCount >= t.maxUses;
+                        const isActive = !t.isRevoked && !isExpired && !isExhausted;
+                        const statusLabel = t.isRevoked
+                          ? 'Revogado'
+                          : isExpired
+                            ? 'Expirado'
+                            : isExhausted
+                              ? 'Esgotado'
+                              : 'Ativo';
+                        const statusClass = isActive
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400';
+
+                        return (
+                          <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900 dark:text-white">
+                              {t.tokenPrefix}…
+                            </td>
+                            <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                              {t.description || '—'}
+                            </td>
+                            <td className="px-3 py-2 font-mono">
+                              {t.usedCount} / {t.maxUses}
+                            </td>
+                            <td className="px-3 py-2 text-slate-500">
+                              {formatDateTime(t.expiresAtUtc)}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusClass}`}>
+                                {statusLabel}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              {!t.isRevoked && tokenModalCompany && (
+                                <button
+                                  type="button"
+                                  disabled={revokeTokenMutation.isPending}
+                                  onClick={() =>
+                                    revokeTokenMutation.mutate({
+                                      companyId: tokenModalCompany.id,
+                                      tokenId: t.id,
+                                    })
+                                  }
+                                  className="text-[11px] font-medium text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+                                >
+                                  Revogar
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         ) : (

@@ -5,6 +5,7 @@ using InfraWatch.Api.Dtos;
 using InfraWatch.Api.Security;
 using InfraWatch.Api.Services;
 using InfraWatch.Contracts.Enums;
+using InfraWatch.Contracts.Rmm;
 using InfraWatch.Contracts.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -648,8 +649,23 @@ public sealed class OperationsController(
         if (scopedCompanyId.HasValue && agent.Device != null && agent.Device.CompanyId != scopedCompanyId.Value)
             return Forbid();
 
-        db.AgentInstallations.Remove(agent);
-        await db.SaveChangesAsync(ct);
+        var device = agent.Device;
+        if (device is not null)
+        {
+            var deviceId = device.Id;
+
+            // Remove métricas e dados dependentes diretamente no banco (evita travamento em cascata no SQLite).
+            await db.SensorReadings.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync(ct);
+            await db.DeviceEvents.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync(ct);
+            await db.DeviceHeartbeats.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync(ct);
+            await db.AlertInstances.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync(ct);
+            await db.AgentInstallations.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync(ct);
+            await db.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync(ct);
+        }
+        else
+        {
+            await db.AgentInstallations.Where(x => x.Id == agent.Id).ExecuteDeleteAsync(ct);
+        }
 
         return NoContent();
     }

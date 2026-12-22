@@ -3,7 +3,7 @@
 
   <Package Name="InfraWatch Enterprise Agent"
            Manufacturer="InfraWatch Enterprise"
-           Version="1.0.37.0"
+           Version="1.0.38.0"
            UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
            Scope="perMachine">
 
@@ -188,10 +188,19 @@
                   Impersonate="no"
                   Return="ignore" />
 
+    <!-- Remove completamente todos os dados, credenciais, cache SQLite e token antigo na desinstalação completa (preserva em upgrades) -->
+    <CustomAction Id="CleanupAgentDataOnUninstall"
+                  Directory="System64Folder"
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;try { taskkill.exe /F /IM InfraWatch.Agent.Tray.exe 2>$null | Out-Null; Remove-Item -Path '[AGENTDATAFOLDER]' -Recurse -Force -ErrorAction SilentlyContinue } catch {}&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
     <InstallExecuteSequence>
       <Custom Action="CloseTrayApp" Before="InstallFiles" Condition="NOT REMOVE" />
       <Custom Action="AddDefenderExclusion" Before="StartServices" Condition="NOT REMOVE" />
       <Custom Action="LaunchTrayApp" After="StartServices" Condition="NOT REMOVE" />
+      <Custom Action="CleanupAgentDataOnUninstall" After="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="InfraWatch Enterprise Agent" Level="1">
