@@ -42,6 +42,14 @@ public sealed class AdminController(
         if (scopedCompanyId.HasValue)
             query = query.Where(u => u.CompanyId == scopedCompanyId.Value);
 
+        var now = DateTimeOffset.UtcNow;
+        var onlineUserIds = await db.UserSessions
+            .Where(s => s.RevokedAtUtc == null && s.ExpiresAtUtc > now)
+            .Select(s => s.UserId)
+            .Distinct()
+            .ToListAsync(ct);
+        var onlineSet = onlineUserIds.ToHashSet();
+
         var users = await query
             .OrderBy(u => u.FullName)
             .Select(u => new
@@ -56,6 +64,7 @@ public sealed class AdminController(
                 u.MfaEnabled,
                 u.LastLoginAtUtc,
                 u.CreatedAtUtc,
+                IsOnline = onlineSet.Contains(u.Id),
                 Roles = u.UserRoles.Where(r => r.Role != null).Select(r => new { r.Role!.Code, r.Role.Name }).ToList()
             })
             .ToListAsync(ct);

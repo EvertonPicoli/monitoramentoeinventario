@@ -36,6 +36,7 @@ export function UsersPage() {
       const res = await api.get<UserItem[] | { items: UserItem[] }>('/api/v1/users');
       return Array.isArray(res) ? res : res?.items ?? [];
     },
+    refetchInterval: 15_000,
   });
 
   const companiesQuery = useQuery({
@@ -128,20 +129,49 @@ export function UsersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {users.map((u) => (
+              {users.map((u) => {
+                const isOnline = Boolean((u as UserItem & { isOnline?: boolean }).isOnline);
+                return (
                 <tr key={u.id}>
-                  <td className="px-4 py-2.5 font-medium">{u.fullName}</td>
+                  <td className="px-4 py-2.5 font-medium">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`relative inline-flex h-2.5 w-2.5 shrink-0 rounded-full ${
+                          isOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                        title={isOnline ? 'Online (sessão ativa)' : 'Offline'}
+                      >
+                        {isOnline && (
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                        )}
+                      </span>
+                      <span>{u.fullName}</span>
+                    </div>
+                  </td>
                   <td className="px-4 py-2.5 font-mono text-xs">{u.email}</td>
                   <td className="px-4 py-2.5 text-xs font-semibold">{renderRoles(u)}</td>
                   <td className="px-4 py-2.5 text-xs text-slate-500">
                     {u.mfaEnabled ? 'Ativo' : 'Desativado'}
                   </td>
-                  <td className="px-4 py-2.5 text-xs">{u.isActive ? 'Ativo' : 'Inativo'}</td>
+                  <td className="px-4 py-2.5 text-xs">
+                    {isOnline ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Online
+                      </span>
+                    ) : u.isActive ? (
+                      <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                        Offline
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Inativo</span>
+                    )}
+                  </td>
                   <td className="px-4 py-2.5 text-xs text-slate-500">
                     {formatDateTime(u.lastLoginAtUtc || u.lastLoginUtc)}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
