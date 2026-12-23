@@ -1417,9 +1417,39 @@ export function DeviceDetailPage() {
                       const isDeleted = Boolean(u.isDeleted);
                       const isEnabled = !isDeleted && u.isEnabled !== false;
                       const lastSeen = u.lastSeenAtUtc || u.collectedAtUtc || u.deletedAtUtc;
+                      const normalizeWinUser = (val?: string | null) =>
+                        (val ?? '').trim().split('\\').pop()?.toLowerCase() ?? '';
+                      const activeWinUser = normalizeWinUser(
+                        device.loggedInUser || device.assignedUser
+                      );
+                      const isLoggedIn =
+                        !isDeleted &&
+                        Boolean(activeWinUser) &&
+                        normalizeWinUser(username) === activeWinUser;
                       return (
                         <tr key={u.id || `${username}-${u.sid || idx}`}>
-                          <td className="px-4 py-2.5 font-medium">{username}</td>
+                          <td className="px-4 py-2.5 font-medium">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`relative inline-flex h-2.5 w-2.5 shrink-0 rounded-full ${
+                                  isLoggedIn
+                                    ? 'bg-emerald-500'
+                                    : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                                title={isLoggedIn ? 'Logado nesta máquina agora' : 'Não logado'}
+                              >
+                                {isLoggedIn && (
+                                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                                )}
+                              </span>
+                              <span>{username}</span>
+                              {isLoggedIn && (
+                                <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  Logado
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
                             {u.fullName || '—'}
                           </td>
