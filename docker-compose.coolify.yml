@@ -102,7 +102,7 @@ services:
       dockerfile: infrastructure/docker/worker.Dockerfile
     restart: unless-stopped
     depends_on:
-      db:
+      api:
         condition: service_healthy
     environment:
       DOTNET_ENVIRONMENT: Production
