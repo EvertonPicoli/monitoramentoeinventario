@@ -148,15 +148,15 @@ services:
       start_period: 10s
 
   proxy:
-    image: nginx:1.27-alpine
+    build:
+      context: .
+      dockerfile: infrastructure/docker/proxy.Dockerfile
     restart: unless-stopped
     depends_on:
       api:
         condition: service_healthy
       web:
         condition: service_healthy
-    volumes:
-      - ./infrastructure/reverse-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
     expose:
       - "80"
     networks:
