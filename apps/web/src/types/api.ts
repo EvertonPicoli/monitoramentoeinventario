@@ -147,6 +147,7 @@ export interface AuthUser {
   id: string;
   tenantId?: string | null;
   companyId?: string | null;
+  scopedCompanyId?: string | null;
   fullName: string;
   email: string;
   isSuperAdmin?: boolean;
@@ -485,6 +486,8 @@ export interface HardwareComponentItem {
   serialNumber?: string;
   slot?: string;
   capacityText?: string;
+  capacityBytes?: number | null;
+  speedMhz?: number | null;
   firmwareVersion?: string;
   isManual: boolean;
   isApproved: boolean;
@@ -601,6 +604,7 @@ export interface AlertRuleItem {
   severity: AlertSeverity;
   isEnabled: boolean;
   companyId?: string | null;
+  scopedCompanyId?: string | null;
   deviceId?: string | null;
 }
 
@@ -745,8 +749,10 @@ export interface BackupJobItem {
   jobName: string;
   provider: string;
   lastRunUtc?: string | null;
+  lastRunAtUtc?: string | null;
   nextRunUtc?: string | null;
   status: 'Success' | 'Warning' | 'Failed' | 'Running' | 'Unknown';
+  lastStatus?: string | null;
   sizeBytes?: number | null;
   message?: string;
 }
@@ -779,6 +785,7 @@ export interface UserItem {
   isSuperAdmin?: boolean;
   mfaEnabled?: boolean;
   companyId?: string | null;
+  scopedCompanyId?: string | null;
   companyName?: string | null;
   isActive: boolean;
   lastLoginAtUtc?: string | null;
@@ -1049,6 +1056,7 @@ export type AgentConfigScope = 'Global' | 'Company' | 'Device';
 export interface AgentIntervalConfig {
   id?: string | null;
   companyId?: string | null;
+  scopedCompanyId?: string | null;
   deviceId?: string | null;
   scope: AgentConfigScope;
   isInherited: boolean;
@@ -1069,6 +1077,7 @@ export interface AgentIntervalConfig {
 
 export interface UpsertAgentIntervalConfigRequest {
   companyId?: string | null;
+  scopedCompanyId?: string | null;
   deviceId?: string | null;
   profile: MonitoringProfile;
   criticalSensorsSeconds: number;

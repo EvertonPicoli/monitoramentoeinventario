@@ -25,6 +25,7 @@ interface AgentRelease {
   fileSizeBytes: number;
   sha256: string;
   notes?: string | null;
+  uploadedAtUtc?: string;
   publishedAtUtc?: string;
   createdAtUtc?: string;
 }

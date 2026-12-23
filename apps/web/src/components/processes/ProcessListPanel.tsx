@@ -1110,9 +1110,9 @@ export function ProcessListPanel({ deviceId }: ProcessListPanelProps) {
                         <span className="font-mono font-bold text-red-700 dark:text-red-300">
                           {detectedCount}/{totalEngines} motores
                         </span>
-                        {item.reportUrl && (
+                        {(item as typeof item & { reportUrl?: string | null }).reportUrl && (
                           <a
-                            href={item.reportUrl}
+                            href={(item as typeof item & { reportUrl?: string | null }).reportUrl!}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1 font-semibold text-red-700 transition hover:bg-red-100 dark:border-red-800 dark:bg-red-950 dark:text-red-200 dark:hover:bg-red-900"

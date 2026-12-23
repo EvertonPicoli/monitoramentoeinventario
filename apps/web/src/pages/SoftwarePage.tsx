@@ -168,7 +168,7 @@ export function SoftwarePage() {
       {!activeCompanyId ? (
         <CompanySelectorGrid
           companies={companyCards}
-          onSelect={(companyId) => {
+          onSelectCompany={(companyId) => {
             setActiveCompanyId(companyId);
             setSearch('');
           }}
@@ -178,7 +178,7 @@ export function SoftwarePage() {
       ) : (
         <div className="space-y-5">
           <HierarchyBreadcrumb
-            items={[
+            crumbs={[
               {
                 label: 'Empresas',
                 onClick: () => {

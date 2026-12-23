@@ -174,7 +174,7 @@ export function DeviceDetailPage() {
     () =>
       DEVICE_TABS.filter((tab) => {
         if (tab.id === 'settings' && !canManageSettings) return false;
-        if ((tab.id === 'terminal' || tab.id === 'patches' || tab.id === 'scripts') && isClientPortal) {
+        if ((tab.id === 'terminal' || tab.id === 'software' || tab.id === 'scripts') && isClientPortal) {
           return false;
         }
         return true;
@@ -770,7 +770,6 @@ export function DeviceDetailPage() {
       storage: ['Storage'],
       network: ['Network'],
       fans: ['Cooling', 'Thermal'],
-      power: ['Power', 'Battery', 'Ups'],
     };
     const cats = map[activeTab];
     if (!cats) return sensors;
@@ -980,9 +979,9 @@ export function DeviceDetailPage() {
         {(() => {
           const hw = detectedInventoryQuery.data ?? [];
           const cpuHw = hw.find((c) => c.category === 'Cpu');
-          const memModules = hw.filter((c) => c.category === 'MemoryModule' || c.category === 'Memory');
+          const memModules = hw.filter((c) => c.category === 'MemoryModule' || String(c.category) === 'Memory');
           const totalRamBytes = memModules.reduce((acc, m) => acc + (m.capacityBytes ?? 0), 0);
-          const diskHw = hw.find((c) => c.category === 'StorageDrive' || c.category === 'Storage');
+          const diskHw = hw.find((c) => c.category === 'StorageDrive' || String(c.category) === 'Storage');
           const cpuSpeedLabel = cpuHw?.speedMhz
             ? `${(cpuHw.speedMhz / 1000).toFixed(2).replace(/\.00$/, '')} GHz`
             : null;
@@ -1357,7 +1356,7 @@ export function DeviceDetailPage() {
           <LoadingState />
         ) : localUsersQuery.isError ? (
           <ErrorState
-            description="Não foi possível carregar os usuários locais deste equipamento."
+            error="Não foi possível carregar os usuários locais deste equipamento."
             onRetry={() => void localUsersQuery.refetch()}
           />
         ) : (() => {
@@ -2335,7 +2334,11 @@ function DeviceBackupsTab({ deviceId }: { deviceId: string }) {
                   <div className="text-xs text-slate-500 dark:text-slate-400">{b.provider}</div>
                 </td>
                 <td className="px-4 py-3">
-                  <SemanticBadge tone={tone}>{b.lastStatus || 'Desconhecido'}</SemanticBadge>
+                  <SemanticBadge
+                    tone={tone === 'danger' ? 'critical' : tone === 'success' ? 'normal' : tone === 'neutral' ? 'info' : tone}
+                    label={b.lastStatus || 'Desconhecido'}
+                    icon={<HardDrive className="h-3 w-3" />}
+                  />
                 </td>
                 <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
                   {b.lastRunAtUtc ? formatDateTime(b.lastRunAtUtc) : '—'}

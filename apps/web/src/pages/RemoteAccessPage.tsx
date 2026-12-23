@@ -178,16 +178,6 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return window.btoa(binary);
-}
-
 function getParentDirectoryPath(path: string): string {
   const normalized = path.replace(/[\\/]+$/, '');
   if (!normalized) return '';
@@ -201,7 +191,7 @@ function getParentDirectoryPath(path: string): string {
 }
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
-  return new Blob([base64ToUint8Array(base64)], { type: mimeType });
+  return new Blob([base64ToUint8Array(base64) as BlobPart], { type: mimeType });
 }
 
 function mapMouseButton(button: number): RemoteMouseButton {

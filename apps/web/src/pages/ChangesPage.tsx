@@ -232,7 +232,7 @@ export function ChangesPage() {
       {!activeCompanyId ? (
         <CompanySelectorGrid
           companies={companyCards}
-          onSelect={(companyId) => setActiveCompanyId(companyId)}
+          onSelectCompany={(companyId) => setActiveCompanyId(companyId)}
           emptyTitle="Nenhuma empresa encontrada"
           emptyDescription="Cadastre uma empresa para acompanhar alterações de hardware detectadas."
         />
@@ -240,7 +240,7 @@ export function ChangesPage() {
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <HierarchyBreadcrumb
-              items={[
+              crumbs={[
                 {
                   label: 'Empresas',
                   onClick: () => setActiveCompanyId(null),
