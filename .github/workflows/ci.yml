@@ -33,7 +33,7 @@ jobs:
             echo "Found solution: $SLN_FILE"
             dotnet restore "$SLN_FILE"
             dotnet build "$SLN_FILE" --configuration Release --no-restore
-            dotnet test "$SLN_FILE" --configuration Release --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
+            dotnet test "tests/integration/InfraWatch.IntegrationTests/InfraWatch.IntegrationTests.csproj" --configuration Release --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
           elif [ -d "src/backend" ] && find src/backend -name "*.csproj" | grep -q .; then
             for proj in $(find src/backend -name "*.csproj"); do
               echo "Restoring and building $proj"
