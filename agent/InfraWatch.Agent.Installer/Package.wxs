@@ -3,7 +3,7 @@
 
   <Package Name="InfraWatch Enterprise Agent"
            Manufacturer="InfraWatch Enterprise"
-           Version="1.0.39.0"
+           Version="1.0.40.0"
            UpgradeCode="{E4C9A7F1-8D2B-4F6E-9B31-5F4A2C8E1D90}"
            Scope="perMachine">
 

@@ -576,6 +576,36 @@ public sealed class RemoteAccessHub(
         }
     }
 
+    public Task<WebRtcIceServerDto[]> GetIceServers()
+    {
+        return Task.FromResult(new[]
+        {
+            new WebRtcIceServerDto(new[]
+            {
+                "stun:stun.l.google.com:19302",
+                "stun:stun1.l.google.com:19302"
+            })
+        });
+    }
+
+    public async Task SendWebRtcSignal(WebRtcSignalDto signal)
+    {
+        if (signal is null || signal.SessionId == Guid.Empty)
+            throw new HubException("Sinal WebRTC inválido.");
+
+        if (!registry.TryGetSession(signal.SessionId, out var session) || session is null)
+            return;
+
+        if (IsUser() && string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+        {
+            await NotifyPeerSafeAsync(session.AgentConnectionId, "ReceiveWebRtcSignal", signal);
+        }
+        else if (IsAgent() && string.Equals(session.AgentConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+        {
+            await NotifyPeerSafeAsync(session.TechnicianConnectionId, "ReceiveWebRtcSignal", signal);
+        }
+    }
+
     private bool IsAgent()
         => Context.Items.TryGetValue(RoleKey, out var role) &&
            string.Equals(role as string, RoleAgent, StringComparison.Ordinal);
