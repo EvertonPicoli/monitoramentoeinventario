@@ -56,7 +56,7 @@ services:
       Security__EncryptionMasterKey: ${ENCRYPTION_MASTER_KEY:-}
       Security__AgentEnrollmentSecret: ${AGENT_ENROLLMENT_SECRET:-}
       Cors__AllowedOrigins: "${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS obrigatorio}"
-      RateLimiting__PermitLimitPerMinute: ${RATE_LIMIT_PER_MINUTE:-120}
+      RateLimiting__PermitLimitPerMinute: ${RATE_LIMIT_PER_MINUTE:-600}
       Swagger__Enabled: "false"
       Ai__Enabled: ${AI_ENABLED:-false}
       Ai__Provider: ${AI_PROVIDER:-none}

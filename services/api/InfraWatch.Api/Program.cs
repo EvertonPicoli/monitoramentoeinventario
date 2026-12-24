@@ -108,9 +108,9 @@ builder.Services.AddRateLimiter(options =>
             partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             factory: _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = Math.Max(30, rateOpts.PermitLimitPerMinute),
+                PermitLimit = Math.Max(600, rateOpts.PermitLimitPerMinute),
                 Window = TimeSpan.FromMinutes(1),
-                QueueLimit = 10
+                QueueLimit = 50
             }));
 
     options.AddFixedWindowLimiter("AuthPolicy", opt =>
@@ -122,9 +122,9 @@ builder.Services.AddRateLimiter(options =>
 
     options.AddFixedWindowLimiter("AgentPolicy", opt =>
     {
-        opt.PermitLimit = Math.Max(60, rateOpts.AgentPermitLimitPerMinute);
+        opt.PermitLimit = Math.Max(1200, rateOpts.AgentPermitLimitPerMinute);
         opt.Window = TimeSpan.FromMinutes(1);
-        opt.QueueLimit = 20;
+        opt.QueueLimit = 100;
     });
 });
 
