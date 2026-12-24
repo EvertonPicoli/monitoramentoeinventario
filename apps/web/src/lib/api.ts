@@ -28,13 +28,15 @@ export function getApiBaseUrl(): string {
 export function getAccessToken(): string | null {
   if (memoryToken) return memoryToken;
   try {
-    const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    const stored =
+      localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
     if (stored) {
       memoryToken = stored;
+      localStorage.setItem(TOKEN_STORAGE_KEY, stored);
       return stored;
     }
   } catch {
-    // sessionStorage pode estar indisponível em contextos restritos
+    // storage pode estar indisponível em contextos restritos
   }
   return null;
 }
@@ -43,8 +45,10 @@ export function setAccessToken(token: string | null): void {
   memoryToken = token;
   try {
     if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
       sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
     } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
@@ -54,7 +58,8 @@ export function setAccessToken(token: string | null): void {
 
 export function getStoredUser<T>(): T | null {
   try {
-    const raw = sessionStorage.getItem(USER_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(USER_STORAGE_KEY) || sessionStorage.getItem(USER_STORAGE_KEY);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
@@ -64,8 +69,10 @@ export function getStoredUser<T>(): T | null {
 export function setStoredUser(user: unknown | null): void {
   try {
     if (user) {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
       sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
     } else {
+      localStorage.removeItem(USER_STORAGE_KEY);
       sessionStorage.removeItem(USER_STORAGE_KEY);
     }
   } catch {

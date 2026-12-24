@@ -6,7 +6,7 @@ const REFRESH_TOKEN_KEY = 'infrawatch_refresh_token';
 
 function getStoredRefreshToken(): string | null {
   try {
-    return sessionStorage.getItem(REFRESH_TOKEN_KEY);
+    return localStorage.getItem(REFRESH_TOKEN_KEY) || sessionStorage.getItem(REFRESH_TOKEN_KEY);
   } catch {
     return null;
   }
@@ -15,8 +15,10 @@ function getStoredRefreshToken(): string | null {
 function setStoredRefreshToken(token: string | null): void {
   try {
     if (token) {
+      localStorage.setItem(REFRESH_TOKEN_KEY, token);
       sessionStorage.setItem(REFRESH_TOKEN_KEY, token);
     } else {
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
       sessionStorage.removeItem(REFRESH_TOKEN_KEY);
     }
   } catch {
