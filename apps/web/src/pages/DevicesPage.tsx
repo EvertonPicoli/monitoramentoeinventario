@@ -317,7 +317,7 @@ export function DevicesPage() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      navigate(`/devices/${d.id}/remote`);
+                      window.open(`/devices/${d.id}/remote`, '_blank', 'noopener,noreferrer');
                     }}
                     title={
                       isRemoteReady
@@ -652,7 +652,7 @@ export function DevicesPage() {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        navigate(`/devices/${d.id}/remote`);
+                        window.open(`/devices/${d.id}/remote`, '_blank', 'noopener,noreferrer');
                       }}
                       title={
                         isRemoteReady

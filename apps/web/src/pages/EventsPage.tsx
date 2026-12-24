@@ -1786,7 +1786,7 @@ export function EventsPage() {
                   onClick={() => {
                     const targetId = selectedEvent.deviceId;
                     closeModal();
-                    navigate(`/devices/${targetId}/remote`);
+                    window.open(`/devices/${targetId}/remote`, '_blank', 'noopener,noreferrer');
                   }}
                   className="iw-btn-secondary"
                 >

@@ -354,7 +354,7 @@ export function ProcessesPage() {
                 {canRemoteConnect && (
                   <button
                     type="button"
-                    onClick={() => navigate(`/devices/${selectedDeviceId}/remote`)}
+                    onClick={() => window.open(`/devices/${selectedDeviceId}/remote`, '_blank', 'noopener,noreferrer')}
                     className="iw-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
                   >
                     <MonitorPlay className="h-3.5 w-3.5" />

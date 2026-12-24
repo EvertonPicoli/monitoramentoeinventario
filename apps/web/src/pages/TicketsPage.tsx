@@ -397,7 +397,7 @@ function TicketChatPane({
           {canRemoteConnect && (
             <button
               type="button"
-              onClick={() => navigate(`/devices/${activeTicket.deviceId}/remote`)}
+              onClick={() => window.open(`/devices/${activeTicket.deviceId}/remote`, '_blank', 'noopener,noreferrer')}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30',
                 compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-1.5 text-xs'
@@ -1466,7 +1466,7 @@ export function TicketsPage() {
                           canManageTicketStatus={canManageTicketStatus}
                           onOpenChat={openOrFocusChat}
                           onRemoteConnect={(deviceId) =>
-                            navigate(`/devices/${deviceId}/remote`)
+                            window.open(`/devices/${deviceId}/remote`, '_blank', 'noopener,noreferrer')
                           }
                           onQuickAdvance={(ticketId, nextStatus) =>
                             moveStatusMutation.mutate({ ticketId, status: nextStatus })

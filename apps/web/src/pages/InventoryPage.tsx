@@ -16,6 +16,7 @@ import {
   MemoryStick,
   Monitor,
   Plus,
+  Printer,
   QrCode,
   Search,
   ShieldCheck,
@@ -36,6 +37,7 @@ import {
 import { DeviceStatusBadge } from '@/components/ui/StatusBadge';
 import { Modal } from '@/components/ui/Modal';
 import { QrCodeSvg } from '@/components/ui/QrCodeSvg';
+import { BarcodeSvg, buildCode39Bars } from '@/components/ui/BarcodeSvg';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
   Company,
@@ -106,6 +108,9 @@ export function InventoryPage() {
   // Estado Nível 3
   const [viewTab, setViewTab] = useState<'detected' | 'official' | 'manual'>('detected');
   const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [labelModalOpen, setLabelModalOpen] = useState(false);
+  const [labelAssetTag, setLabelAssetTag] = useState('');
+  const [companyLogoDataUrl, setCompanyLogoDataUrl] = useState<string>('');
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -889,7 +894,7 @@ export function InventoryPage() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            navigate(`/devices/${dev.id}/remote`);
+                            window.open(`/devices/${dev.id}/remote`, '_blank', 'noopener,noreferrer');
                           }}
                           title="Abrir console de acesso remoto"
                           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
@@ -986,10 +991,30 @@ export function InventoryPage() {
                   <Activity className="h-4 w-4" />
                   Ver Sensores / Detalhes
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const compId = activeDevice.companyId || activeCompanyId || 'default';
+                    try {
+                      setCompanyLogoDataUrl(localStorage.getItem(`iw_company_logo_${compId}`) || '');
+                    } catch {
+                      setCompanyLogoDataUrl('');
+                    }
+                    setLabelAssetTag(
+                      activeDevice.assetTag ||
+                        `PAT-${activeDevice.id.slice(0, 6).toUpperCase()}`
+                    );
+                    setLabelModalOpen(true);
+                  }}
+                  className="iw-btn-secondary text-xs"
+                >
+                  <Printer className="h-4 w-4" />
+                  Imprimir Etiqueta
+                </button>
                 {canRemoteConnect && (
                   <button
                     type="button"
-                    onClick={() => navigate(`/devices/${activeDevice.id}/remote`)}
+                    onClick={() => window.open(`/devices/${activeDevice.id}/remote`, '_blank', 'noopener,noreferrer')}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                   >
                     <Monitor className="h-4 w-4" />
@@ -1265,6 +1290,141 @@ export function InventoryPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Impressão de Etiqueta Patrimonial */}
+      <Modal
+        open={labelModalOpen && Boolean(activeDevice)}
+        onClose={() => setLabelModalOpen(false)}
+        title="Impressão de Etiqueta Patrimonial"
+        subtitle={activeDevice ? `${activeDevice.displayName || activeDevice.hostname}` : undefined}
+      >
+        {activeDevice && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="iw-label">Número do Patrimônio</label>
+                <input
+                  type="text"
+                  className="iw-input font-mono uppercase"
+                  value={labelAssetTag}
+                  onChange={(e) => setLabelAssetTag(e.target.value.toUpperCase())}
+                  placeholder="EX: PAT-000123"
+                />
+              </div>
+              <div>
+                <label className="iw-label">Logo da Empresa (PNG/JPG/SVG)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="iw-input py-1.5 text-xs"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      const result = typeof reader.result === 'string' ? reader.result : '';
+                      setCompanyLogoDataUrl(result);
+                      const compId = activeDevice.companyId || activeCompanyId || 'default';
+                      try {
+                        localStorage.setItem(`iw_company_logo_${compId}`, result);
+                      } catch {
+                        // ignora limite de storage
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Pré-visualização da Etiqueta */}
+            <div className="flex justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 dark:border-slate-700 dark:bg-slate-800/40">
+              <div className="w-[320px] rounded-lg border-2 border-slate-900 bg-white p-4 text-slate-900 shadow-sm">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-2.5">
+                  {companyLogoDataUrl ? (
+                    <img
+                      src={companyLogoDataUrl}
+                      alt="Logo da empresa"
+                      className="max-h-10 max-w-[120px] object-contain"
+                    />
+                  ) : (
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                      {activeDevice.companyName || 'InfraWatch'}
+                    </span>
+                  )}
+                  <div className="text-right">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Patrimônio
+                    </p>
+                    <p className="font-mono text-sm font-extrabold leading-tight">
+                      {labelAssetTag || '—'}
+                    </p>
+                  </div>
+                </div>
+                <div className="pt-2.5 text-center">
+                  <BarcodeSvg value={labelAssetTag || '000000'} height={48} />
+                  <p className="mt-1 font-mono text-xs font-bold tracking-widest">
+                    {labelAssetTag || '000000'}
+                  </p>
+                  <p className="mt-0.5 truncate text-[10px] text-slate-600">
+                    {activeDevice.displayName || activeDevice.hostname}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setLabelModalOpen(false)}
+                className="iw-btn-secondary"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tag = (labelAssetTag || '000000').trim();
+                  const { bars, width } = buildCode39Bars(tag);
+                  const rects = bars
+                    .map((b) => `<rect x="${b.x}" y="0" width="${b.w}" height="48" fill="#000" />`)
+                    .join('');
+                  const logoHtml = companyLogoDataUrl
+                    ? `<img src="${companyLogoDataUrl}" style="max-height:36px;max-width:120px;object-fit:contain;" />`
+                    : `<span style="font-size:11px;font-weight:800;text-transform:uppercase;">${(activeDevice.companyName || 'InfraWatch').replace(/</g, '&lt;')}</span>`;
+                  const host = (activeDevice.displayName || activeDevice.hostname || '').replace(/</g, '&lt;');
+                  const win = window.open('', '_blank', 'width=460,height=320');
+                  if (!win) return;
+                  win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>Etiqueta ${tag}</title>
+<style>
+  @page { size: 70mm 40mm; margin: 2mm; }
+  body { margin: 0; font-family: Arial, sans-serif; display: flex; align-items: center; justify-content: center; background: #fff; color: #000; }
+  .label { width: 66mm; border: 1.5px solid #000; border-radius: 4px; padding: 3mm; box-sizing: border-box; }
+  .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; padding-bottom: 2mm; margin-bottom: 2mm; }
+  .tag-lbl { font-size: 7px; text-transform: uppercase; color: #475569; margin: 0; text-align: right; }
+  .tag-val { font-family: monospace; font-size: 12px; font-weight: 800; margin: 0; text-align: right; }
+  .bc-text { font-family: monospace; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; text-align: center; margin: 1mm 0 0; }
+  .host { font-size: 8px; color: #334155; text-align: center; margin: 0.5mm 0 0; }
+</style></head><body>
+  <div class="label">
+    <div class="top">${logoHtml}<div><p class="tag-lbl">Patrimônio</p><p class="tag-val">${tag.replace(/</g, '&lt;')}</p></div></div>
+    <svg viewBox="0 0 ${width} 48" width="100%" height="38" preserveAspectRatio="xMidYMid meet"><rect x="0" y="0" width="${width}" height="48" fill="#fff"/>${rects}</svg>
+    <p class="bc-text">${tag.replace(/</g, '&lt;')}</p>
+    <p class="host">${host}</p>
+  </div>
+  <script>window.onload=function(){window.print();setTimeout(function(){window.close();},300);};</script>
+</body></html>`);
+                  win.document.close();
+                }}
+                className="iw-btn-primary"
+              >
+                <Printer className="h-4 w-4" />
+                Imprimir Etiqueta
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Modal Componente Manual */}

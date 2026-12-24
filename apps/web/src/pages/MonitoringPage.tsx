@@ -588,7 +588,7 @@ export function MonitoringPage() {
                           {canConnectRemote && (
                             <button
                               type="button"
-                              onClick={() => navigate(`/devices/${dev.id}/remote`)}
+                              onClick={() => window.open(`/devices/${dev.id}/remote`, '_blank', 'noopener,noreferrer')}
                               className="iw-btn-secondary justify-center py-1.5 text-xs"
                               title="Abrir acesso remoto"
                             >

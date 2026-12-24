@@ -785,7 +785,7 @@ export function DashboardPage() {
                 }
                 canConnectRemote={canConnectRemote}
                 onOpenDevice={(deviceId) => navigate(`/devices/${deviceId}`)}
-                onConnectRemote={(deviceId) => navigate(`/devices/${deviceId}/remote`)}
+                onConnectRemote={(deviceId) => window.open(`/devices/${deviceId}/remote`, '_blank', 'noopener,noreferrer')}
                 onQuickNavigate={handleQuickNavigateCompany}
               />
             ))}

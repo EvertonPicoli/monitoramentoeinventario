@@ -929,7 +929,7 @@ export function DeviceDetailPage() {
             {canRemoteConnect && (
               <button
                 type="button"
-                onClick={() => navigate(`/devices/${device.id}/remote`)}
+                onClick={() => window.open(`/devices/${device.id}/remote`, '_blank', 'noopener,noreferrer')}
                 className={cn(
                   'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2',
                   isRemoteReady
@@ -1238,7 +1238,7 @@ export function DeviceDetailPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigate(`/devices/${device.id}/remote`)}
+                  onClick={() => window.open(`/devices/${device.id}/remote`, '_blank', 'noopener,noreferrer')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-brand-600 dark:hover:text-brand-300"
                 >
                   <Monitor className="h-3.5 w-3.5" />
