@@ -260,7 +260,7 @@ public sealed class DevicesController(
             "15m" => (now.AddMinutes(-15), "raw", "15s"),
             "1h" => (now.AddHours(-1), "raw", "30s"),
             "6h" => (now.AddHours(-6), "raw", "60s"),
-            "24h" => (now.AddHours(-24), "5m", "5m"),
+            "24h" => (now.AddHours(-24), "raw", "30s"),
             "7d" => (now.AddDays(-7), "5m", "15m"),
             "30d" => (now.AddDays(-30), "1h", "1h"),
             "90d" => (now.AddDays(-90), "1h", "1h"),

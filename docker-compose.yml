@@ -52,8 +52,8 @@ services:
       Jwt__Secret: ${JWT_SECRET:?JWT_SECRET must be set in .env}
       Jwt__Issuer: ${JWT_ISSUER:-InfraWatch.Enterprise}
       Jwt__Audience: ${JWT_AUDIENCE:-InfraWatch.Clients}
-      Jwt__AccessTokenMinutes: ${JWT_ACCESS_TOKEN_MINUTES:-15}
-      Jwt__RefreshTokenDays: ${JWT_REFRESH_TOKEN_DAYS:-7}
+      Jwt__AccessTokenMinutes: ${JWT_ACCESS_TOKEN_MINUTES:-525600}
+      Jwt__RefreshTokenDays: ${JWT_REFRESH_TOKEN_DAYS:-365}
       Security__EncryptionMasterKey: ${ENCRYPTION_MASTER_KEY:-}
       Security__AgentEnrollmentSecret: ${AGENT_ENROLLMENT_SECRET:-}
       Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080}
