@@ -37,6 +37,7 @@ public sealed class RemoteAccessClientService : BackgroundService
     private readonly ConcurrentDictionary<string, PendingUpload> _pendingUploads = new();
     private HubConnection? _connection;
     private AgentIdentity? _activeIdentity;
+    private WebRtcPeerManager? _webRtcManager;
 
     public RemoteAccessClientService(
         ICredentialStore credentialStore,
@@ -305,6 +306,7 @@ public sealed class RemoteAccessClientService : BackgroundService
 
         connection.On<Guid>("StopRemoteCapture", async sessionId =>
         {
+            _webRtcManager?.CloseSession(sessionId);
             await StopCaptureSessionAsync(sessionId);
         });
 
@@ -331,6 +333,48 @@ public sealed class RemoteAccessClientService : BackgroundService
         connection.On<Guid, string, string, string, string>("StreamFileFromServer", async (sessionId, transferId, fileName, remoteDirectory, downloadUrl) =>
         {
             await HandleStreamFileFromServerAsync(connection, sessionId, transferId, fileName, remoteDirectory, downloadUrl, serviceStoppingToken);
+        });
+
+        _webRtcManager = new WebRtcPeerManager(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WebRtcPeerManager>.Instance,
+            async signal =>
+            {
+                if (connection.State == HubConnectionState.Connected)
+                {
+                    await connection.SendAsync("SendWebRtcSignal", signal, serviceStoppingToken);
+                }
+            },
+            input =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var monitorIndex = _activeSessions.TryGetValue(input.SessionId, out var active)
+                            ? active.Settings.MonitorIndex
+                            : 0;
+                        await _desktopBackend.InjectInputAsync(input, monitorIndex, serviceStoppingToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "Erro ao injetar input WebRTC P2P na sessão {SessionId}.", input.SessionId);
+                    }
+                }, serviceStoppingToken);
+            });
+
+        connection.On<WebRtcSignalDto>("ReceiveWebRtcSignal", async signal =>
+        {
+            if (_webRtcManager is null) return;
+            WebRtcIceServerDto[]? iceServers = null;
+            try
+            {
+                iceServers = await connection.InvokeAsync<WebRtcIceServerDto[]>("GetIceServers", serviceStoppingToken);
+            }
+            catch
+            {
+                // usa STUN público padrão no WebRtcPeerManager
+            }
+            await _webRtcManager.HandleSignalAsync(signal, iceServers);
         });
     }
 
