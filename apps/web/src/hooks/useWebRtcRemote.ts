@@ -23,6 +23,7 @@ interface UseWebRtcRemoteOptions {
   sessionId: string | null;
   enabled?: boolean;
   onRemoteStream?: (stream: MediaStream) => void;
+  onVideoFrame?: (jpegData: ArrayBuffer) => void;
 }
 
 /**
@@ -35,6 +36,7 @@ export function useWebRtcRemote({
   sessionId,
   enabled = true,
   onRemoteStream,
+  onVideoFrame,
 }: UseWebRtcRemoteOptions) {
   const [state, setState] = useState<WebRtcConnectionState>('idle');
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -120,6 +122,14 @@ export function useWebRtcRemote({
 
         const dc = pc.createDataChannel('infrawatch-input', { ordered: true });
         inputChannelRef.current = dc;
+
+        const videoDc = pc.createDataChannel('infrawatch-video', { ordered: false, maxRetransmits: 0 });
+        videoDc.binaryType = 'arraybuffer';
+        videoDc.onmessage = (event) => {
+          if (event.data instanceof ArrayBuffer && onVideoFrame) {
+            onVideoFrame(event.data);
+          }
+        };
 
         pc.ontrack = (event) => {
           const stream = event.streams[0];

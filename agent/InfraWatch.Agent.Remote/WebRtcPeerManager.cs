@@ -17,6 +17,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly Func<WebRtcSignalDto, Task> _sendSignalAsync;
     private readonly Action<RemoteInputEventDto> _onInputReceived;
     private readonly ConcurrentDictionary<Guid, RTCPeerConnection> _peers = new();
+    private readonly ConcurrentDictionary<Guid, RTCDataChannel> _videoChannels = new();
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -101,6 +102,12 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
 
         pc.ondatachannel += channel =>
         {
+            if (string.Equals(channel.label, "infrawatch-video", StringComparison.OrdinalIgnoreCase))
+            {
+                _videoChannels[sessionId] = channel;
+                return;
+            }
+
             if (!string.Equals(channel.label, "infrawatch-input", StringComparison.OrdinalIgnoreCase))
                 return;
 
@@ -152,8 +159,27 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
             Sdp: answer.sdp));
     }
 
+    public bool IsVideoChannelOpen(Guid sessionId)
+        => _videoChannels.TryGetValue(sessionId, out var ch) && ch.readyState == RTCDataChannelState.open;
+
+    public bool TrySendVideoFrame(Guid sessionId, byte[] jpegBytes)
+    {
+        if (!_videoChannels.TryGetValue(sessionId, out var ch) || ch.readyState != RTCDataChannelState.open)
+            return false;
+        try
+        {
+            ch.send(jpegBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void CloseSession(Guid sessionId)
     {
+        _videoChannels.TryRemove(sessionId, out _);
         if (_peers.TryRemove(sessionId, out var pc))
         {
             try
