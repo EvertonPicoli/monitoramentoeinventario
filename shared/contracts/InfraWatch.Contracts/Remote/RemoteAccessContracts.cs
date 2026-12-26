@@ -141,3 +141,18 @@ public sealed record RemoteFileTransferResultDto(
     bool Success,
     string? Message = null
 );
+
+public sealed record WebRtcIceServerDto(
+    string[] Urls,
+    string? Username = null,
+    string? Credential = null
+);
+
+public sealed record WebRtcSignalDto(
+    Guid SessionId,
+    string Type,
+    string? Sdp = null,
+    string? Candidate = null,
+    string? SdpMid = null,
+    int? SdpMLineIndex = null
+);

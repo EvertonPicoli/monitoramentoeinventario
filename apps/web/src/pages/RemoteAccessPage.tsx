@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWebRtcRemote } from '@/hooks/useWebRtcRemote';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -442,6 +443,50 @@ export function RemoteAccessPage() {
   );
 
   // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
+  const p2pFrameSeqRef = useRef<number>(0);
+  const p2pLastDrawnSeqRef = useRef<number>(0);
+
+  const handleP2PVideoFrame = useCallback((jpegData: ArrayBuffer) => {
+    const seq = ++p2pFrameSeqRef.current;
+    const now = performance.now();
+    frameTimestampsRef.current.push(now);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const blob = new Blob([jpegData], { type: 'image/jpeg' });
+    void createImageBitmap(blob).then((bitmap) => {
+      // Descarta frames que terminaram de decodificar fora de ordem (elimina o piscar).
+      if (seq < p2pLastDrawnSeqRef.current) {
+        bitmap.close();
+        return;
+      }
+      p2pLastDrawnSeqRef.current = seq;
+      if (!hasReceivedFrameRef.current) {
+        hasReceivedFrameRef.current = true;
+        setHasReceivedFrame(true);
+      }
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        setResolution({ width: bitmap.width, height: bitmap.height });
+      }
+      const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        canvasCtxRef.current = ctx;
+        ctx.drawImage(bitmap, 0, 0);
+      }
+      bitmap.close();
+    }).catch(() => {
+      // ignora frame corrompido/parcial
+    });
+  }, []);
+
+  const { webRtcState, sendInputP2P } = useWebRtcRemote({
+    connection: connectionRef.current,
+    sessionId: sessionIdRef.current,
+    enabled: connectionState === 'connected',
+    onVideoFrame: handleP2PVideoFrame,
+  });
+
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
     const conn = connectionRef.current;
     const sessionId = sessionIdRef.current;
@@ -462,10 +507,14 @@ export function RemoteAccessPage() {
       ...event,
     };
 
+    if (sendInputP2P(payload)) {
+      return;
+    }
+
     void conn.send('SendInput', payload).catch(() => {
       // ignora erro transitório em eventos de alta frequência
     });
-  }, []);
+  }, [sendInputP2P]);
 
   // Atualiza configurações de stream em tempo real sem desconectar
   const applyStreamSettings = useCallback((partial: Partial<RemoteStreamSettings>) => {
@@ -1353,6 +1402,28 @@ export function RemoteAccessPage() {
             <span className="inline-flex items-center gap-1" title="Taxa de quadros real recebida">
               <Gauge className="h-3 w-3 text-slate-500" />
               <span className="tabular-nums text-slate-200">{actualFps} FPS</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  webRtcState === 'p2p'
+                    ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                    : webRtcState === 'connecting'
+                      ? 'border border-amber-500/40 bg-amber-500/20 text-amber-300'
+                      : 'border border-slate-600/60 bg-slate-700/70 text-slate-300'
+                }`}
+                title={
+                  webRtcState === 'p2p'
+                    ? 'Conectado diretamente P2P (WebRTC)'
+                    : webRtcState === 'connecting'
+                      ? 'Negociando conexão direta P2P...'
+                      : 'Usando Relay seguro via VPS (SignalR)'
+                }
+              >
+                {webRtcState === 'p2p'
+                  ? 'P2P Direto'
+                  : webRtcState === 'connecting'
+                    ? 'P2P...'
+                    : 'Relay VPS'}
+              </span>
             </span>
             <span className="inline-flex items-center gap-1" title="Latência estimada do frame">
               <Activity className="h-3 w-3 text-slate-500" />
