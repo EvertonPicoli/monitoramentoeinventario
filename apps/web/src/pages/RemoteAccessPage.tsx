@@ -443,10 +443,38 @@ export function RemoteAccessPage() {
   );
 
   // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
+  const handleP2PVideoFrame = useCallback((jpegData: ArrayBuffer) => {
+    const now = performance.now();
+    frameTimestampsRef.current.push(now);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const blob = new Blob([jpegData], { type: 'image/jpeg' });
+    void createImageBitmap(blob).then((bitmap) => {
+      if (!hasReceivedFrameRef.current) {
+        hasReceivedFrameRef.current = true;
+        setHasReceivedFrame(true);
+      }
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        setResolution({ width: bitmap.width, height: bitmap.height });
+      }
+      const ctx = canvasCtxRef.current || canvas.getContext('2d');
+      if (ctx) {
+        canvasCtxRef.current = ctx;
+        ctx.drawImage(bitmap, 0, 0);
+      }
+      bitmap.close();
+    }).catch(() => {
+      // ignora frame corrompido/parcial
+    });
+  }, []);
+
   const { webRtcState, sendInputP2P } = useWebRtcRemote({
     connection: connectionRef.current,
     sessionId: sessionIdRef.current,
     enabled: connectionState === 'connected',
+    onVideoFrame: handleP2PVideoFrame,
   });
 
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
