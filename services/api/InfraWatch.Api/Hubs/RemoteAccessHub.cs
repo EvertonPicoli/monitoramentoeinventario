@@ -600,6 +600,11 @@ public sealed class RemoteAccessHub(
                 Urls: new[] { $"turn:{turnUrl}?transport=udp", $"turn:{turnUrl}?transport=tcp" },
                 Username: turnUser,
                 Credential: turnPass));
+            logger.LogInformation("WebRTC GetIceServers: retornando STUN + TURN ({TurnUrl}).", turnUrl);
+        }
+        else
+        {
+            logger.LogWarning("WebRTC GetIceServers: TURN não configurado, retornando apenas STUN.");
         }
 
         return Task.FromResult(servers.ToArray());
@@ -611,15 +616,24 @@ public sealed class RemoteAccessHub(
             throw new HubException("Sinal WebRTC inválido.");
 
         if (!registry.TryGetSession(signal.SessionId, out var session) || session is null)
+        {
+            logger.LogWarning("WebRTC signal ({Type}) descartado: sessão {SessionId} não encontrada.", signal.Type, signal.SessionId);
             return;
+        }
 
         if (IsUser() && string.Equals(session.TechnicianConnectionId, Context.ConnectionId, StringComparison.Ordinal))
         {
+            logger.LogInformation("WebRTC signal User->Agent: Session={SessionId}, Type={Type}.", signal.SessionId, signal.Type);
             await NotifyPeerSafeAsync(session.AgentConnectionId, "ReceiveWebRtcSignal", signal);
         }
         else if (IsAgent() && string.Equals(session.AgentConnectionId, Context.ConnectionId, StringComparison.Ordinal))
         {
+            logger.LogInformation("WebRTC signal Agent->User: Session={SessionId}, Type={Type}.", signal.SessionId, signal.Type);
             await NotifyPeerSafeAsync(session.TechnicianConnectionId, "ReceiveWebRtcSignal", signal);
+        }
+        else
+        {
+            logger.LogWarning("WebRTC signal ({Type}) ignorado: ConnectionId não corresponde à sessão {SessionId}.", signal.Type, signal.SessionId);
         }
     }
 

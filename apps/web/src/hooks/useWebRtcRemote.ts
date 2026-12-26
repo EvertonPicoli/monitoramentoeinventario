@@ -88,6 +88,7 @@ export function useWebRtcRemote({
       if (cancelled || !signal || signal.sessionId !== sessionId) return;
       const pc = pcRef.current;
       if (!pc) return;
+      console.info('[WebRTC] received signal:', signal.type, signal.candidate ?? '');
 
       try {
         if (signal.type === 'answer' && signal.sdp) {
@@ -110,6 +111,7 @@ export function useWebRtcRemote({
       try {
         const iceServersDto = await connection.invoke<WebRtcIceServerDto[]>('GetIceServers');
         if (cancelled) return;
+        console.info('[WebRTC] ICE servers:', iceServersDto);
 
         const iceServers: RTCIceServer[] = (iceServersDto ?? []).map((s) => ({
           urls: s.urls,
@@ -151,6 +153,7 @@ export function useWebRtcRemote({
 
         pc.onconnectionstatechange = () => {
           if (cancelled) return;
+          console.info('[WebRTC] connectionState:', pc.connectionState);
           if (pc.connectionState === 'connected') {
             if (fallbackTimerRef.current !== null) {
               window.clearTimeout(fallbackTimerRef.current);
@@ -166,12 +169,13 @@ export function useWebRtcRemote({
           }
         };
 
-        // Timeout de segurança: se não fechar P2P em 6s, permanece no Relay SignalR/JPEG.
+        // Timeout de segurança: se não fechar P2P/TURN em 15s, permanece no Relay SignalR/JPEG.
         fallbackTimerRef.current = window.setTimeout(() => {
           if (!cancelled && pc.connectionState !== 'connected') {
+            console.warn('[WebRTC] timeout (15s), falling back to SignalR Relay. state=', pc.connectionState);
             setState('fallback');
           }
-        }, 6000);
+        }, 15000);
 
         const offer = await pc.createOffer({ offerToReceiveVideo: true });
         if (cancelled) return;
