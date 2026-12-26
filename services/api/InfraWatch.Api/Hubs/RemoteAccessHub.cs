@@ -15,6 +15,7 @@ public sealed class RemoteAccessHub(
     ITenantContext tenantContext,
     AgentAuthService agentAuthService,
     IRemoteSessionRegistry registry,
+    IConfiguration configuration,
     ILogger<RemoteAccessHub> logger) : Hub
 {
     private const string RoleKey = "Role";
@@ -578,14 +579,30 @@ public sealed class RemoteAccessHub(
 
     public Task<WebRtcIceServerDto[]> GetIceServers()
     {
-        return Task.FromResult(new[]
+        var servers = new List<WebRtcIceServerDto>
         {
             new WebRtcIceServerDto(new[]
             {
                 "stun:stun.l.google.com:19302",
                 "stun:stun1.l.google.com:19302"
             })
-        });
+        };
+
+        var turnUrl = configuration["WebRtc:TurnUrl"];
+        var turnUser = configuration["WebRtc:TurnUsername"];
+        var turnPass = configuration["WebRtc:TurnPassword"];
+
+        if (!string.IsNullOrWhiteSpace(turnUrl) &&
+            !string.IsNullOrWhiteSpace(turnUser) &&
+            !string.IsNullOrWhiteSpace(turnPass))
+        {
+            servers.Add(new WebRtcIceServerDto(
+                Urls: new[] { $"turn:{turnUrl}?transport=udp", $"turn:{turnUrl}?transport=tcp" },
+                Username: turnUser,
+                Credential: turnPass));
+        }
+
+        return Task.FromResult(servers.ToArray());
     }
 
     public async Task SendWebRtcSignal(WebRtcSignalDto signal)
