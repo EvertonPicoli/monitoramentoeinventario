@@ -1257,6 +1257,19 @@ public sealed class RemoteAccessClientService : BackgroundService
     {
         try
         {
+            // Se o DataChannel WebRTC P2P/TURN de vídeo estiver aberto, envia os bytes JPEG direto
+            // (Brasil <-> Brasil via TURN 191.252.182.91), sem passar pela VPS nos EUA.
+            if (_webRtcManager is not null &&
+                _webRtcManager.IsVideoChannelOpen(sessionId) &&
+                !string.IsNullOrEmpty(frame.ImageBase64))
+            {
+                var jpegBytes = Convert.FromBase64String(frame.ImageBase64);
+                if (_webRtcManager.TrySendVideoFrame(sessionId, jpegBytes))
+                {
+                    return;
+                }
+            }
+
             if (connection.State == HubConnectionState.Connected)
             {
                 await connection.SendAsync("SendFrame", frame, ct);
