@@ -443,13 +443,23 @@ export function RemoteAccessPage() {
   );
 
   // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
+  const p2pFrameSeqRef = useRef<number>(0);
+  const p2pLastDrawnSeqRef = useRef<number>(0);
+
   const handleP2PVideoFrame = useCallback((jpegData: ArrayBuffer) => {
+    const seq = ++p2pFrameSeqRef.current;
     const now = performance.now();
     frameTimestampsRef.current.push(now);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const blob = new Blob([jpegData], { type: 'image/jpeg' });
     void createImageBitmap(blob).then((bitmap) => {
+      // Descarta frames que terminaram de decodificar fora de ordem (elimina o piscar).
+      if (seq < p2pLastDrawnSeqRef.current) {
+        bitmap.close();
+        return;
+      }
+      p2pLastDrawnSeqRef.current = seq;
       if (!hasReceivedFrameRef.current) {
         hasReceivedFrameRef.current = true;
         setHasReceivedFrame(true);
@@ -459,7 +469,7 @@ export function RemoteAccessPage() {
         canvas.height = bitmap.height;
         setResolution({ width: bitmap.width, height: bitmap.height });
       }
-      const ctx = canvasCtxRef.current || canvas.getContext('2d');
+      const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false });
       if (ctx) {
         canvasCtxRef.current = ctx;
         ctx.drawImage(bitmap, 0, 0);
