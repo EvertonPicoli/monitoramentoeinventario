@@ -304,8 +304,8 @@ export function RemoteAccessPage() {
   });
 
   const displayTitle =
-    deviceHostname ||
     deviceQuery.data?.displayName ||
+    deviceHostname ||
     deviceQuery.data?.hostname ||
     'Equipamento Remoto';
   const deviceIp = deviceQuery.data?.primaryIpAddress || deviceQuery.data?.ipAddress;
