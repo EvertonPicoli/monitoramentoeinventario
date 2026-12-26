@@ -446,7 +446,7 @@ export function RemoteAccessPage() {
   const { webRtcState, sendInputP2P } = useWebRtcRemote({
     connection: connectionRef.current,
     sessionId: sessionIdRef.current,
-    enabled: status === 'active',
+    enabled: connectionState === 'connected',
   });
 
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
