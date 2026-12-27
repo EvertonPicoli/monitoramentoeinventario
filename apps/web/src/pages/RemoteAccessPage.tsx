@@ -445,27 +445,62 @@ export function RemoteAccessPage() {
   // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
   const p2pFrameSeqRef = useRef<number>(0);
   const p2pLastDrawnSeqRef = useRef<number>(0);
+  const p2pChunkBuffersRef = useRef<Map<number, { total: number; received: number; parts: Uint8Array[] }>>(new Map());
 
   const handleP2PVideoFrame = useCallback((rawData: ArrayBuffer) => {
     const view = new DataView(rawData);
     let seq: number;
-    let jpegBytes: ArrayBuffer;
+    let jpegBlobPart: BlobPart;
 
-    // Detecta header uint32 LE de 4 bytes (novo protocolo anti-onda) vs JPEG puro (SOI 0xFF 0xD8)
-    if (rawData.byteLength > 6 && !(view.getUint8(0) === 0xff && view.getUint8(1) === 0xd8)) {
+    // Detecta header chunked de 8 bytes: [uint32 seq LE][uint16 chunkIndex LE][uint16 totalChunks LE]
+    if (rawData.byteLength > 8 && !(view.getUint8(0) === 0xff && view.getUint8(1) === 0xd8)) {
       seq = view.getUint32(0, true);
       if (seq <= p2pLastDrawnSeqRef.current) {
-        return; // descarta imediatamente pacote antigo que chegou fora de ordem
+        return; // descarta imediatamente pacote antigo fora de ordem
       }
-      jpegBytes = rawData.slice(4);
+      const chunkIndex = view.getUint16(4, true);
+      const totalChunks = view.getUint16(6, true);
+      if (totalChunks === 0 || chunkIndex >= totalChunks) return;
+
+      const payload = new Uint8Array(rawData, 8);
+      if (totalChunks === 1) {
+        jpegBlobPart = payload;
+      } else {
+        const buffers = p2pChunkBuffersRef.current;
+        let entry = buffers.get(seq);
+        if (!entry) {
+          entry = { total: totalChunks, received: 0, parts: new Array<Uint8Array>(totalChunks) };
+          buffers.set(seq, entry);
+          // Mantém no máximo 2 frames parciais em montagem (descarta antigos imediatamente)
+          if (buffers.size > 2) {
+            const oldestKey = Math.min(...buffers.keys());
+            buffers.delete(oldestKey);
+          }
+        }
+        if (!entry.parts[chunkIndex]) {
+          entry.parts[chunkIndex] = payload;
+          entry.received++;
+        }
+        if (entry.received < entry.total) return; // aguarda demais chunks de 16KB
+        buffers.delete(seq);
+        let totalLen = 0;
+        for (const p of entry.parts) totalLen += p.byteLength;
+        const assembled = new Uint8Array(totalLen);
+        let pos = 0;
+        for (const p of entry.parts) {
+          assembled.set(p, pos);
+          pos += p.byteLength;
+        }
+        jpegBlobPart = assembled;
+      }
     } else {
       seq = ++p2pFrameSeqRef.current;
-      jpegBytes = rawData;
+      jpegBlobPart = rawData;
     }
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+    const blob = new Blob([jpegBlobPart], { type: 'image/jpeg' });
     void createImageBitmap(blob).then((bitmap) => {
       // Descarta frames que terminaram de decodificar fora de ordem (elimina o piscar).
       if (seq < p2pLastDrawnSeqRef.current) {

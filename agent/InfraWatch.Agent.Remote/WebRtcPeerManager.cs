@@ -163,26 +163,38 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     public bool IsVideoChannelOpen(Guid sessionId)
         => _videoChannels.TryGetValue(sessionId, out var ch) && ch.readyState == RTCDataChannelState.open;
 
-    private const ulong MaxBufferedBytes = 256 * 1024; // 256 KB — evita o efeito de "onda" no SCTP
+    private const ulong MaxBufferedBytes = 64 * 1024; // 64 KB — mantém o SCTP do SIPSorcery sem efeito "dente de serra"
+    private const int VideoChunkPayloadSize = 16 * 1024; // 16 KB — tamanho ideal de chunk SCTP (SIPSorcery / RFC 8260)
 
     public bool TrySendVideoFrame(Guid sessionId, byte[] jpegBytes)
     {
         if (!_videoChannels.TryGetValue(sessionId, out var ch) || ch.readyState != RTCDataChannelState.open)
             return false;
 
-        // Backpressure oficial WebRTC: se o buffer SCTP já passou de 256 KB,
-        // descarta este quadro na hora (retornando true para NÃO cair no relay da VPS EUA).
+        // Backpressure apertado: se o buffer SCTP já passou de 64 KB, descarta este frame na hora
+        // para não inflar a fila nem ativar o corte de congestionamento em onda do SCTP.
         if (ch.bufferedAmount > MaxBufferedBytes)
             return true;
 
         try
         {
-            // Header binário de 4 bytes (uint32 LE seq) para permitir ordered: false sem frames fora de ordem
             uint seq = _videoSeqs.AddOrUpdate(sessionId, 1u, (_, prev) => prev + 1u);
-            byte[] packet = new byte[4 + jpegBytes.Length];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(0, 4), seq);
-            Buffer.BlockCopy(jpegBytes, 0, packet, 4, jpegBytes.Length);
-            ch.send(packet);
+            int totalChunks = (jpegBytes.Length + VideoChunkPayloadSize - 1) / VideoChunkPayloadSize;
+            if (totalChunks <= 0 || totalChunks > ushort.MaxValue)
+                return false;
+
+            // Protocolo chunked de 8 bytes: [uint32 seq LE][uint16 chunkIndex LE][uint16 totalChunks LE][payload <= 16KB]
+            for (int i = 0; i < totalChunks; i++)
+            {
+                int offset = i * VideoChunkPayloadSize;
+                int len = Math.Min(VideoChunkPayloadSize, jpegBytes.Length - offset);
+                byte[] chunk = new byte[8 + len];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(0, 4), seq);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(4, 2), (ushort)i);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(6, 2), (ushort)totalChunks);
+                Buffer.BlockCopy(jpegBytes, offset, chunk, 8, len);
+                ch.send(chunk);
+            }
             return true;
         }
         catch
