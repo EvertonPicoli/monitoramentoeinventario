@@ -125,7 +125,7 @@ export function useWebRtcRemote({
         const dc = pc.createDataChannel('infrawatch-input', { ordered: true });
         inputChannelRef.current = dc;
 
-        const videoDc = pc.createDataChannel('infrawatch-video', { ordered: false, maxRetransmits: 0 });
+        const videoDc = pc.createDataChannel('infrawatch-video', { ordered: true, maxRetransmits: 0 });
         videoDc.binaryType = 'arraybuffer';
         videoDc.onmessage = (event) => {
           if (event.data instanceof ArrayBuffer && onVideoFrame) {
