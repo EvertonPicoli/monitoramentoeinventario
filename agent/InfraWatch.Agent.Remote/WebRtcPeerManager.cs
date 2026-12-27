@@ -25,6 +25,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly ConcurrentDictionary<Guid, RTCDataChannel> _videoChannels = new();
     private readonly ConcurrentDictionary<Guid, VpxVideoEncoder> _vp8Encoders = new();
     private readonly ConcurrentDictionary<Guid, object> _vp8Locks = new();
+    private readonly ConcurrentDictionary<Guid, int> _vp8FrameCounts = new();
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -244,6 +245,12 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
                             }
                         }
 
+                        var frameCount = _vp8FrameCounts.AddOrUpdate(sessionId, 1, (_, c) => c + 1);
+                        if (frameCount == 1 || frameCount % 30 == 0)
+                        {
+                            encoder.ForceKeyFrame();
+                        }
+
                         var encoded = encoder.EncodeVideo(width, height, bgr, VideoPixelFormatsEnum.Bgr, VideoCodecsEnum.VP8);
                         if (encoded is null || encoded.Length == 0)
                             return false;
@@ -287,6 +294,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     {
         _videoChannels.TryRemove(sessionId, out _);
         _vp8Locks.TryRemove(sessionId, out _);
+        _vp8FrameCounts.TryRemove(sessionId, out _);
         if (_vp8Encoders.TryRemove(sessionId, out var encoder))
         {
             try
