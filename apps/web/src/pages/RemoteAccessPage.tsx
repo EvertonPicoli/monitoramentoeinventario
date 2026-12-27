@@ -492,11 +492,18 @@ export function RemoteAccessPage() {
         setResolution({ width: video.videoWidth, height: video.videoHeight });
       }
     };
+    // Só troca do <canvas> para o <video> quando o navegador realmente receber e decodificar o 1º frame VP8!
+    video.onloadeddata = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        console.info('[WebRTC] VP8 RTP video frame decoded:', video.videoWidth, 'x', video.videoHeight);
+        setResolution({ width: video.videoWidth, height: video.videoHeight });
+        setHasRtpStream(true);
+        setHasReceivedFrame(true);
+      }
+    };
     void video.play().catch(() => {
       // ignora bloqueio de autoplay (video está muted)
     });
-    setHasRtpStream(true);
-    setHasReceivedFrame(true);
   }, []);
 
   const { webRtcState, sendInputP2P } = useWebRtcRemote({
