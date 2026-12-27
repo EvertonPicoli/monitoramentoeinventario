@@ -443,59 +443,42 @@ export function RemoteAccessPage() {
   );
 
   // Envia evento de entrada (mouse/teclado) pelo SignalR em modo fire-and-forget (sem bloqueio de ACK)
-  const p2pPendingRef = useRef<ArrayBuffer | null>(null);
-  const p2pDecodingRef = useRef<boolean>(false);
+  const p2pFrameSeqRef = useRef<number>(0);
+  const p2pLastDrawnSeqRef = useRef<number>(0);
 
-  const drainP2PVideoQueue = useCallback(() => {
-    if (p2pDecodingRef.current) return;
-    const nextData = p2pPendingRef.current;
-    if (!nextData) return;
-    p2pPendingRef.current = null;
-
+  const handleP2PVideoFrame = useCallback((jpegData: ArrayBuffer) => {
+    const seq = ++p2pFrameSeqRef.current;
+    const now = performance.now();
+    frameTimestampsRef.current.push(now);
     const canvas = canvasRef.current;
     if (!canvas) return;
-
-    p2pDecodingRef.current = true;
-    const blob = new Blob([nextData], { type: 'image/jpeg' });
-    void createImageBitmap(blob)
-      .then((bitmap) => {
-        if (!hasReceivedFrameRef.current) {
-          hasReceivedFrameRef.current = true;
-          setHasReceivedFrame(true);
-        }
-        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-          setResolution({ width: bitmap.width, height: bitmap.height });
-        }
-        const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false });
-        if (ctx) {
-          canvasCtxRef.current = ctx;
-          ctx.drawImage(bitmap, 0, 0);
-        }
+    const blob = new Blob([jpegData], { type: 'image/jpeg' });
+    void createImageBitmap(blob).then((bitmap) => {
+      // Descarta frames que terminaram de decodificar fora de ordem (elimina o piscar).
+      if (seq < p2pLastDrawnSeqRef.current) {
         bitmap.close();
-        frameTimestampsRef.current.push(performance.now());
-      })
-      .catch(() => {
-        // ignora frame corrompido/parcial
-      })
-      .finally(() => {
-        p2pDecodingRef.current = false;
-        if (p2pPendingRef.current) {
-          drainP2PVideoQueue();
-        }
-      });
+        return;
+      }
+      p2pLastDrawnSeqRef.current = seq;
+      if (!hasReceivedFrameRef.current) {
+        hasReceivedFrameRef.current = true;
+        setHasReceivedFrame(true);
+      }
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        setResolution({ width: bitmap.width, height: bitmap.height });
+      }
+      const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        canvasCtxRef.current = ctx;
+        ctx.drawImage(bitmap, 0, 0);
+      }
+      bitmap.close();
+    }).catch(() => {
+      // ignora frame corrompido/parcial
+    });
   }, []);
-
-  const handleP2PVideoFrame = useCallback(
-    (jpegData: ArrayBuffer) => {
-      // Fila drop-oldest de tamanho 1: guarda apenas o quadro mais recente,
-      // evitando acúmulo de decodificação em paralelo e travamento do navegador.
-      p2pPendingRef.current = jpegData;
-      drainP2PVideoQueue();
-    },
-    [drainP2PVideoQueue]
-  );
 
   const { webRtcState, sendInputP2P } = useWebRtcRemote({
     connection: connectionRef.current,
