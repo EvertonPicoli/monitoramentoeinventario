@@ -1,9 +1,13 @@
 using System.Collections.Concurrent;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using InfraWatch.Contracts.Remote;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
+using SIPSorceryMedia.Encoders;
 
 namespace InfraWatch.Agent.Remote;
 
@@ -19,6 +23,8 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly Action<RemoteInputEventDto> _onInputReceived;
     private readonly ConcurrentDictionary<Guid, RTCPeerConnection> _peers = new();
     private readonly ConcurrentDictionary<Guid, RTCDataChannel> _videoChannels = new();
+    private readonly ConcurrentDictionary<Guid, VpxVideoEncoder> _vp8Encoders = new();
+    private readonly ConcurrentDictionary<Guid, object> _vp8Locks = new();
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -192,6 +198,78 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
         }
     }
 
+    public bool TrySendVideoFrameAsVp8(Guid sessionId, byte[] jpegBytes, int targetFps = 30)
+    {
+        if (!_peers.TryGetValue(sessionId, out var pc) || pc.connectionState != RTCPeerConnectionState.connected)
+            return false;
+
+        try
+        {
+            var encLock = _vp8Locks.GetOrAdd(sessionId, _ => new object());
+            lock (encLock)
+            {
+                var encoder = _vp8Encoders.GetOrAdd(sessionId, _ => new VpxVideoEncoder());
+                using var ms = new MemoryStream(jpegBytes);
+                using var bmp = new Bitmap(ms);
+                int width = bmp.Width & ~1;
+                int height = bmp.Height & ~1;
+                if (width < 16 || height < 16)
+                    return false;
+
+                var rect = new Rectangle(0, 0, width, height);
+                Bitmap? workBmp = null;
+                try
+                {
+                    if (bmp.PixelFormat != PixelFormat.Format24bppRgb || bmp.Width != width || bmp.Height != height)
+                    {
+                        workBmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+                        using var g = Graphics.FromImage(workBmp);
+                        g.DrawImage(bmp, 0, 0, width, height);
+                    }
+                    var target = workBmp ?? bmp;
+                    var data = target.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                    try
+                    {
+                        int stride = Math.Abs(data.Stride);
+                        byte[] bgr = new byte[width * height * 3];
+                        if (stride == width * 3)
+                        {
+                            Marshal.Copy(data.Scan0, bgr, 0, bgr.Length);
+                        }
+                        else
+                        {
+                            for (int y = 0; y < height; y++)
+                            {
+                                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), bgr, y * width * 3, width * 3);
+                            }
+                        }
+
+                        var encoded = encoder.EncodeVideo(width, height, bgr, VideoPixelFormatsEnum.Bgr, VideoCodecsEnum.VP8);
+                        if (encoded is null || encoded.Length == 0)
+                            return false;
+
+                        uint durationRtpUnits = (uint)(90000 / Math.Clamp(targetFps, 1, 60));
+                        pc.SendVideo(durationRtpUnits, encoded);
+                        return true;
+                    }
+                    finally
+                    {
+                        target.UnlockBits(data);
+                    }
+                }
+                finally
+                {
+                    workBmp?.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Falha ao codificar/enviar VP8 RTP na sessão {SessionId}; usando fallback JPEG.", sessionId);
+            return false;
+        }
+    }
+
     public void SendVideoRtp(Guid sessionId, uint durationRtpUnits, byte[] encodedFrame)
     {
         if (!_peers.TryGetValue(sessionId, out var pc)) return;
@@ -208,6 +286,18 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     public void CloseSession(Guid sessionId)
     {
         _videoChannels.TryRemove(sessionId, out _);
+        _vp8Locks.TryRemove(sessionId, out _);
+        if (_vp8Encoders.TryRemove(sessionId, out var encoder))
+        {
+            try
+            {
+                encoder.Dispose();
+            }
+            catch
+            {
+                // ignora
+            }
+        }
         if (_peers.TryRemove(sessionId, out var pc))
         {
             try
