@@ -1128,7 +1128,7 @@ public sealed class RemoteAccessClientService : BackgroundService
         var ct = session.CancellationToken;
         long sequenceNumber = 0;
         var lastErrorLogTicks = 0L;
-        var inFlightSends = new SemaphoreSlim(4, 4);
+        var inFlightSends = new SemaphoreSlim(2, 2);
 
         try
         {
@@ -1224,7 +1224,7 @@ public sealed class RemoteAccessClientService : BackgroundService
             var acquired = 0;
             try
             {
-                while (acquired < 4 && Stopwatch.GetTimestamp() < drainDeadline)
+                while (acquired < 2 && Stopwatch.GetTimestamp() < drainDeadline)
                 {
                     if (await inFlightSends.WaitAsync(100))
                     {
