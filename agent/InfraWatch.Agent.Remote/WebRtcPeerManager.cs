@@ -162,10 +162,18 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     public bool IsVideoChannelOpen(Guid sessionId)
         => _videoChannels.TryGetValue(sessionId, out var ch) && ch.readyState == RTCDataChannelState.open;
 
+    private const ulong MaxBufferedBytes = 256 * 1024; // 256 KB — evita o efeito de "onda" no SCTP
+
     public bool TrySendVideoFrame(Guid sessionId, byte[] jpegBytes)
     {
         if (!_videoChannels.TryGetValue(sessionId, out var ch) || ch.readyState != RTCDataChannelState.open)
             return false;
+
+        // Backpressure oficial WebRTC: se o buffer SCTP já passou de 256 KB,
+        // descarta este quadro na hora (retornando true para NÃO cair no relay da VPS EUA).
+        if (ch.bufferedAmount > MaxBufferedBytes)
+            return true;
+
         try
         {
             ch.send(jpegBytes);
