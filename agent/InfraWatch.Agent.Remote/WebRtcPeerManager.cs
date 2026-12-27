@@ -163,7 +163,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     public bool IsVideoChannelOpen(Guid sessionId)
         => _videoChannels.TryGetValue(sessionId, out var ch) && ch.readyState == RTCDataChannelState.open;
 
-    private const ulong MaxBufferedBytes = 64 * 1024; // 64 KB — mantém o SCTP do SIPSorcery sem efeito "dente de serra"
+    private const ulong MaxBufferedBytes = 48 * 1024; // 48 KB — fila mínima no SCTP do SIPSorcery (zero dente de serra)
     private const int VideoChunkPayloadSize = 16 * 1024; // 16 KB — tamanho ideal de chunk SCTP (SIPSorcery / RFC 8260)
 
     public bool TrySendVideoFrame(Guid sessionId, byte[] jpegBytes)
