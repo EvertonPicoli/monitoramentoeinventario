@@ -242,6 +242,8 @@ export function RemoteAccessPage() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [hasRtpStream, setHasRtpStream] = useState(false);
 
   const connectionRef = useRef<HubConnection | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -480,10 +482,28 @@ export function RemoteAccessPage() {
     });
   }, []);
 
+  const handleRemoteStream = useCallback((stream: MediaStream) => {
+    console.info('[WebRTC] onRemoteStream received:', stream.getTracks().map((t) => `${t.kind}:${t.readyState}`));
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = stream;
+    video.onloadedmetadata = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setResolution({ width: video.videoWidth, height: video.videoHeight });
+      }
+    };
+    void video.play().catch(() => {
+      // ignora bloqueio de autoplay (video está muted)
+    });
+    setHasRtpStream(true);
+    setHasReceivedFrame(true);
+  }, []);
+
   const { webRtcState, sendInputP2P } = useWebRtcRemote({
     connection: connectionRef.current,
     sessionId: sessionIdRef.current,
     enabled: connectionState === 'connected',
+    onRemoteStream: handleRemoteStream,
     onVideoFrame: handleP2PVideoFrame,
   });
 
@@ -1713,7 +1733,24 @@ export function RemoteAccessPage() {
         onKeyUp={handleViewportKeyUp}
         className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-950 p-2 outline-none"
       >
-        {/* Canvas de vídeo remoto */}
+        {/* Vídeo WebRTC RTP/VP8 nativo (hardware-accelerated, estilo Chrome Remote Desktop) */}
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          onMouseMove={handleCanvasMouseMove}
+          onMouseDown={handleCanvasMouseDown}
+          onMouseUp={handleCanvasMouseUp}
+          onWheel={handleCanvasWheel}
+          onContextMenu={(e) => e.preventDefault()}
+          className={cn(
+            'max-h-full max-w-full cursor-crosshair rounded border border-slate-800/80 bg-black shadow-2xl',
+            connectionState === 'connected' && hasRtpStream ? 'block' : 'hidden'
+          )}
+        />
+
+        {/* Canvas de vídeo remoto (fallback JPEG via DataChannel/SignalR) */}
         <canvas
           ref={canvasRef}
           onMouseMove={handleCanvasMouseMove}
@@ -1723,7 +1760,7 @@ export function RemoteAccessPage() {
           onContextMenu={(e) => e.preventDefault()}
           className={cn(
             'max-h-full max-w-full cursor-crosshair rounded border border-slate-800/80 bg-black shadow-2xl',
-            connectionState === 'connected' && hasReceivedFrame ? 'block' : 'hidden'
+            connectionState === 'connected' && hasReceivedFrame && !hasRtpStream ? 'block' : 'hidden'
           )}
         />
 

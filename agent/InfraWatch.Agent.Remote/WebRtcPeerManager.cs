@@ -3,6 +3,7 @@ using System.Text.Json;
 using InfraWatch.Contracts.Remote;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
+using SIPSorceryMedia.Abstractions;
 
 namespace InfraWatch.Agent.Remote;
 
@@ -88,6 +89,12 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
 
         var pc = new RTCPeerConnection(config);
         _peers[sessionId] = pc;
+
+        // Track de vídeo real RTP/UDP (VP8) — mesma arquitetura do Chrome Remote Desktop.
+        // Sem congestionamento em onda do SCTP; decodificação acelerada por hardware no <video>.
+        var videoFormat = new VideoFormat(VideoCodecsEnum.VP8, 96, 90000);
+        var videoTrack = new MediaStreamTrack(videoFormat, MediaStreamStatusEnum.SendOnly);
+        pc.addTrack(videoTrack);
 
         pc.onicecandidate += candidate =>
         {
@@ -182,6 +189,19 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
         catch
         {
             return false;
+        }
+    }
+
+    public void SendVideoRtp(Guid sessionId, uint durationRtpUnits, byte[] encodedFrame)
+    {
+        if (!_peers.TryGetValue(sessionId, out var pc)) return;
+        try
+        {
+            pc.SendVideo(durationRtpUnits, encodedFrame);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Erro ao enviar frame VP8 RTP na sessão {SessionId}.", sessionId);
         }
     }
 
