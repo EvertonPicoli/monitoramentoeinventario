@@ -1257,6 +1257,12 @@ public sealed class RemoteAccessClientService : BackgroundService
     {
         try
         {
+            // Se o FFmpeg VP8 realtime (gdigrab -> libvpx -> RTP/UDP) já está ativo, não envia JPEG duplicado.
+            if (_webRtcManager is not null && _webRtcManager.IsFfmpegStreaming(sessionId))
+            {
+                return;
+            }
+
             // Prioriza vídeo real RTP/UDP (VP8) — mesma arquitetura do Chrome Remote Desktop.
             // Se falhar ou não estiver conectado, cai automaticamente para o DataChannel JPEG ou SignalR.
             if (_webRtcManager is not null && !string.IsNullOrEmpty(frame.ImageBase64))

@@ -26,6 +26,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly ConcurrentDictionary<Guid, VpxVideoEncoder> _vp8Encoders = new();
     private readonly ConcurrentDictionary<Guid, object> _vp8Locks = new();
     private readonly ConcurrentDictionary<Guid, int> _vp8FrameCounts = new();
+    private readonly ConcurrentDictionary<Guid, FfmpegVp8Streamer> _ffmpegStreamers = new();
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -145,7 +146,23 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
         pc.onconnectionstatechange += state =>
         {
             _logger.LogInformation("WebRTC P2P sessão {SessionId}: estado = {State}.", sessionId, state);
-            if (state is RTCPeerConnectionState.failed or RTCPeerConnectionState.closed)
+            if (state == RTCPeerConnectionState.connected)
+            {
+                var streamer = new FfmpegVp8Streamer(_logger, (duration, payload) =>
+                {
+                    SendVideoRtp(sessionId, duration, payload);
+                }, fps: 30);
+
+                if (streamer.Start())
+                {
+                    _ffmpegStreamers[sessionId] = streamer;
+                }
+                else
+                {
+                    streamer.Dispose();
+                }
+            }
+            else if (state is RTCPeerConnectionState.failed or RTCPeerConnectionState.closed)
             {
                 CloseSession(sessionId);
             }
@@ -172,6 +189,9 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
             Type: "answer",
             Sdp: answer.sdp));
     }
+
+    public bool IsFfmpegStreaming(Guid sessionId)
+        => _ffmpegStreamers.TryGetValue(sessionId, out var s) && s.IsRunning;
 
     public bool IsVideoChannelOpen(Guid sessionId)
         => _videoChannels.TryGetValue(sessionId, out var ch) && ch.readyState == RTCDataChannelState.open;
@@ -234,7 +254,8 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
                     {
                         workBmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
                         using var g = Graphics.FromImage(workBmp);
-                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighSpeed;
                         g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
                         g.DrawImage(bmp, 0, 0, width, height);
                     }
@@ -306,6 +327,17 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
         _videoChannels.TryRemove(sessionId, out _);
         _vp8Locks.TryRemove(sessionId, out _);
         _vp8FrameCounts.TryRemove(sessionId, out _);
+        if (_ffmpegStreamers.TryRemove(sessionId, out var ffmpeg))
+        {
+            try
+            {
+                ffmpeg.Dispose();
+            }
+            catch
+            {
+                // ignora
+            }
+        }
         if (_vp8Encoders.TryRemove(sessionId, out var encoder))
         {
             try
