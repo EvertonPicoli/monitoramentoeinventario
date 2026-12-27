@@ -940,7 +940,7 @@ export function RemoteAccessPage() {
   }, [id, reconnectToken, renderFrame]);
 
   // Cálculo de coordenadas normalizadas (0..1) em relação ao canvas renderizado
-  const getNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getNormalizedCoords = (e: React.MouseEvent<HTMLElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
@@ -951,7 +951,7 @@ export function RemoteAccessPage() {
     return { normalizedX, normalizedY };
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     const now = performance.now();
     if (now - lastMouseMoveTsRef.current < 16) return;
@@ -966,7 +966,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
     viewportRef.current?.focus();
@@ -981,7 +981,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
 
@@ -995,7 +995,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
 
