@@ -134,7 +134,7 @@ public sealed class RemoteAccessHub(
             return new RemoteSessionStartResultDto(
                 SessionId: Guid.Empty,
                 DeviceId: device.Id,
-                DeviceHostname: device.Hostname,
+                DeviceHostname: string.IsNullOrWhiteSpace(device.DisplayName) ? device.Hostname : device.DisplayName,
                 Status: RemoteSessionStatus.Failed,
                 StartedAtUtc: DateTimeOffset.UtcNow,
                 Message: "O agente deste equipamento não está conectado ao canal de acesso remoto no momento.");
@@ -210,7 +210,7 @@ public sealed class RemoteAccessHub(
         return new RemoteSessionStartResultDto(
             SessionId: sessionEntity.Id,
             DeviceId: device.Id,
-            DeviceHostname: device.Hostname,
+            DeviceHostname: string.IsNullOrWhiteSpace(device.DisplayName) ? device.Hostname : device.DisplayName,
             Status: RemoteSessionStatus.Active,
             StartedAtUtc: now,
             Message: "Sessão de acesso remoto iniciada com sucesso.");
