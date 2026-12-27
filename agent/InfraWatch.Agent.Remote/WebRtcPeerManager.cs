@@ -18,6 +18,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly Action<RemoteInputEventDto> _onInputReceived;
     private readonly ConcurrentDictionary<Guid, RTCPeerConnection> _peers = new();
     private readonly ConcurrentDictionary<Guid, RTCDataChannel> _videoChannels = new();
+    private readonly ConcurrentDictionary<Guid, uint> _videoSeqs = new();
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -176,7 +177,12 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
 
         try
         {
-            ch.send(jpegBytes);
+            // Header binário de 4 bytes (uint32 LE seq) para permitir ordered: false sem frames fora de ordem
+            uint seq = _videoSeqs.AddOrUpdate(sessionId, 1u, (_, prev) => prev + 1u);
+            byte[] packet = new byte[4 + jpegBytes.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(0, 4), seq);
+            Buffer.BlockCopy(jpegBytes, 0, packet, 4, jpegBytes.Length);
+            ch.send(packet);
             return true;
         }
         catch
@@ -188,6 +194,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     public void CloseSession(Guid sessionId)
     {
         _videoChannels.TryRemove(sessionId, out _);
+        _videoSeqs.TryRemove(sessionId, out _);
         if (_peers.TryRemove(sessionId, out var pc))
         {
             try

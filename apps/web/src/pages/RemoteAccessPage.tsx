@@ -446,13 +446,26 @@ export function RemoteAccessPage() {
   const p2pFrameSeqRef = useRef<number>(0);
   const p2pLastDrawnSeqRef = useRef<number>(0);
 
-  const handleP2PVideoFrame = useCallback((jpegData: ArrayBuffer) => {
-    const seq = ++p2pFrameSeqRef.current;
-    const now = performance.now();
-    frameTimestampsRef.current.push(now);
+  const handleP2PVideoFrame = useCallback((rawData: ArrayBuffer) => {
+    const view = new DataView(rawData);
+    let seq: number;
+    let jpegBytes: ArrayBuffer;
+
+    // Detecta header uint32 LE de 4 bytes (novo protocolo anti-onda) vs JPEG puro (SOI 0xFF 0xD8)
+    if (rawData.byteLength > 6 && !(view.getUint8(0) === 0xff && view.getUint8(1) === 0xd8)) {
+      seq = view.getUint32(0, true);
+      if (seq <= p2pLastDrawnSeqRef.current) {
+        return; // descarta imediatamente pacote antigo que chegou fora de ordem
+      }
+      jpegBytes = rawData.slice(4);
+    } else {
+      seq = ++p2pFrameSeqRef.current;
+      jpegBytes = rawData;
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const blob = new Blob([jpegData], { type: 'image/jpeg' });
+    const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
     void createImageBitmap(blob).then((bitmap) => {
       // Descarta frames que terminaram de decodificar fora de ordem (elimina o piscar).
       if (seq < p2pLastDrawnSeqRef.current) {
@@ -473,6 +486,7 @@ export function RemoteAccessPage() {
       if (ctx) {
         canvasCtxRef.current = ctx;
         ctx.drawImage(bitmap, 0, 0);
+        frameTimestampsRef.current.push(performance.now());
       }
       bitmap.close();
     }).catch(() => {

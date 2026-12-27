@@ -125,7 +125,9 @@ export function useWebRtcRemote({
         const dc = pc.createDataChannel('infrawatch-input', { ordered: true });
         inputChannelRef.current = dc;
 
-        const videoDc = pc.createDataChannel('infrawatch-video', { ordered: true, maxRetransmits: 0 });
+        // ordered: false + maxRetransmits: 0 elimina Head-of-Line Blocking (efeito "em onda") do SCTP.
+        // A ordenação é garantida pelo header uint32 seq de 4 bytes em cada pacote binário.
+        const videoDc = pc.createDataChannel('infrawatch-video', { ordered: false, maxRetransmits: 0 });
         videoDc.binaryType = 'arraybuffer';
         videoDc.onmessage = (event) => {
           if (event.data instanceof ArrayBuffer && onVideoFrame) {
