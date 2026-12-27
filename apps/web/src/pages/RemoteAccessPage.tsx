@@ -514,6 +514,27 @@ export function RemoteAccessPage() {
     onVideoFrame: handleP2PVideoFrame,
   });
 
+  // Atualiza o badge de FPS real a partir do <video> quando o stream VP8 RTP está ativo
+  useEffect(() => {
+    if (!hasRtpStream) return;
+    let lastFrames = 0;
+    let lastTime = performance.now();
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video) return;
+      const q = video.getVideoPlaybackQuality?.();
+      const total = q?.totalVideoFrames ?? 0;
+      const now = performance.now();
+      const elapsedSec = (now - lastTime) / 1000;
+      if (lastFrames > 0 && elapsedSec > 0) {
+        setActualFps(Math.max(0, Math.round((total - lastFrames) / elapsedSec)));
+      }
+      lastFrames = total;
+      lastTime = now;
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRtpStream]);
+
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
     const conn = connectionRef.current;
     const sessionId = sessionIdRef.current;

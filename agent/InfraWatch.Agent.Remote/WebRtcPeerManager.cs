@@ -212,8 +212,17 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
                 var encoder = _vp8Encoders.GetOrAdd(sessionId, _ => new VpxVideoEncoder());
                 using var ms = new MemoryStream(jpegBytes);
                 using var bmp = new Bitmap(ms);
-                int width = bmp.Width & ~1;
-                int height = bmp.Height & ~1;
+                // Reduz para no máximo 1280px de largura para acelerar o encoder VP8 em CPU (~2,6x menos pixels que 2048x864)
+                const int MaxVp8Width = 1280;
+                int width = bmp.Width;
+                int height = bmp.Height;
+                if (width > MaxVp8Width)
+                {
+                    height = (int)Math.Round(height * (MaxVp8Width / (double)width));
+                    width = MaxVp8Width;
+                }
+                width &= ~1;
+                height &= ~1;
                 if (width < 16 || height < 16)
                     return false;
 
@@ -225,6 +234,8 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
                     {
                         workBmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
                         using var g = Graphics.FromImage(workBmp);
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
                         g.DrawImage(bmp, 0, 0, width, height);
                     }
                     var target = workBmp ?? bmp;
@@ -246,7 +257,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
                         }
 
                         var frameCount = _vp8FrameCounts.AddOrUpdate(sessionId, 1, (_, c) => c + 1);
-                        if (frameCount == 1 || frameCount % 30 == 0)
+                        if (frameCount == 1 || frameCount % 60 == 0)
                         {
                             encoder.ForceKeyFrame();
                         }
