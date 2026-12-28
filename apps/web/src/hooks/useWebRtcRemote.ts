@@ -279,20 +279,8 @@ export function useWebRtcRemote({
         };
 
         pc.ontrack = (event) => {
-          const receiver = event.receiver as RTCRtpReceiver & {
-            playoutDelayHint?: number;
-            jitterBufferTarget?: number;
-          };
-          try {
-            if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
-          } catch {
-            // ignora em browsers que não suportam o hint
-          }
-          try {
-            if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
-          } catch {
-            // ignora em browsers que não suportam o hint
-          }
+          // Mantém o jitter buffer adaptativo nativo do WebRTC (~20-35ms) para que o Generic NACK (RFC 4585)
+          // recupere pacotes UDP perdidos na internet sem engasgos nem quedas de frame.
           const stream = event.streams?.[0] ?? new MediaStream([event.track]);
           onRemoteStreamRef.current?.(stream);
         };

@@ -25,6 +25,28 @@ public sealed class RealtimeVp8EncoderTests
     }
 
     [Fact]
+    public void RtcpFeedbackFilter_IgnoresTwccNackAndRemb_OnlyTriggersOnPliOrFir_WithThrottle()
+    {
+        var twcc = new RTCPFeedback(1, 2, RTCPFeedbackTypesEnum.TWCC);
+        var nack = new RTCPFeedback(1, 2, RTCPFeedbackTypesEnum.NACK, sequenceNo: 100, bitMask: 0);
+        var remb = new RTCPFeedback(1, 2, PSFBFeedbackTypesEnum.AFB);
+        var pli = new RTCPFeedback(1, 2, PSFBFeedbackTypesEnum.PLI);
+        var fir = new RTCPFeedback(1, 2, PSFBFeedbackTypesEnum.FIR);
+
+        Assert.False(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(null));
+        Assert.False(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(twcc));
+        Assert.False(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(nack));
+        Assert.False(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(remb));
+        Assert.True(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(pli));
+        Assert.True(WebRtcPeerManager.ShouldRequestKeyFrameForFeedback(fir));
+
+        var manager = new WebRtcPeerManager(NullLogger<WebRtcPeerManager>.Instance, _ => Task.CompletedTask, _ => { });
+        var sessionId = Guid.NewGuid();
+        Assert.True(manager.RequestKeyFrameThrottled(sessionId, minIntervalMs: 600));
+        Assert.False(manager.RequestKeyFrameThrottled(sessionId, minIntervalMs: 600));
+    }
+
+    [Fact]
     public void Encode30Consecutive720pFrames_AllNonEmpty_FirstIsKeyFrame_PFramesSmaller_Under25MsAvg()
     {
         const int width = 1280;

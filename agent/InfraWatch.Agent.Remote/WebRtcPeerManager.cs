@@ -29,6 +29,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     private readonly ConcurrentDictionary<Guid, bool> _remoteDescriptionReady = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentQueue<RTCIceCandidateInit>> _pendingRemoteCandidates = new();
     private readonly ConcurrentDictionary<Guid, StrongBox<int>> _keyFrameRequests = new();
+    private readonly ConcurrentDictionary<Guid, StrongBox<long>> _lastKeyFrameRequestTicks = new();
     private readonly ConcurrentDictionary<Guid, StrongBox<long>> _rtpFrameCounters = new();
 
     private readonly ConcurrentDictionary<Guid, RTCDataChannel> _videoChannels = new();
@@ -174,9 +175,10 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
 
         pc.OnReceiveReport += (_, mediaType, rtcpReport) =>
         {
-            if (mediaType == SDPMediaTypesEnum.video && rtcpReport?.Feedback is not null)
+            if (mediaType == SDPMediaTypesEnum.video &&
+                ShouldRequestKeyFrameForFeedback(rtcpReport?.Feedback))
             {
-                RequestKeyFrame(sessionId);
+                RequestKeyFrameThrottled(sessionId, minIntervalMs: 600);
             }
         };
 
@@ -288,8 +290,38 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
 
     public void RequestKeyFrame(Guid sessionId)
     {
+        var ticksBox = _lastKeyFrameRequestTicks.GetOrAdd(sessionId, _ => new StrongBox<long>(0));
+        Interlocked.Exchange(ref ticksBox.Value, System.Diagnostics.Stopwatch.GetTimestamp());
         var box = _keyFrameRequests.GetOrAdd(sessionId, _ => new StrongBox<int>(0));
         Interlocked.Exchange(ref box.Value, 1);
+    }
+
+    public bool RequestKeyFrameThrottled(Guid sessionId, int minIntervalMs = 600)
+    {
+        var nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        var ticksBox = _lastKeyFrameRequestTicks.GetOrAdd(sessionId, _ => new StrongBox<long>(0));
+        var prevTicks = Interlocked.Read(ref ticksBox.Value);
+        if (prevTicks != 0)
+        {
+            var elapsedMs = (nowTicks - prevTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (elapsedMs < minIntervalMs)
+            {
+                return false;
+            }
+        }
+
+        Interlocked.Exchange(ref ticksBox.Value, nowTicks);
+        var box = _keyFrameRequests.GetOrAdd(sessionId, _ => new StrongBox<int>(0));
+        Interlocked.Exchange(ref box.Value, 1);
+        return true;
+    }
+
+    public static bool ShouldRequestKeyFrameForFeedback(RTCPFeedback? feedback)
+    {
+        var hdr = feedback?.Header;
+        return hdr is not null &&
+               hdr.PacketType == RTCPReportTypesEnum.PSFB &&
+               hdr.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR;
     }
 
     public bool ConsumeKeyFrameRequest(Guid sessionId)
@@ -392,6 +424,7 @@ public sealed class WebRtcPeerManager : IAsyncDisposable
     {
         _remoteDescriptionReady.TryRemove(sessionId, out _);
         _keyFrameRequests.TryRemove(sessionId, out _);
+        _lastKeyFrameRequestTicks.TryRemove(sessionId, out _);
         _rtpFrameCounters.TryRemove(sessionId, out _);
         _videoChannels.TryRemove(sessionId, out _);
         _videoSeqs.TryRemove(sessionId, out _);

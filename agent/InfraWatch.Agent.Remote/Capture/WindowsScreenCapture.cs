@@ -364,8 +364,10 @@ public sealed class WindowsScreenCapture : IDisposable
                             SkippedUnchanged: true);
                     }
 
-                    var baseKbps = ((long)targetWidth * targetHeight * targetFps) / 450.0;
-                    var targetKbps = Math.Clamp((int)Math.Round(baseKbps * (quality / 70.0)), 800, 5000);
+                    // Bitrate otimizado para conteúdo de tela VP8 (SCREEN_CONTENT_MODE = 1):
+                    // Ex.: 1280x720@20fps Q68 -> ~660 kbps; 1920x1080@25fps Q68 -> ~1850 kbps (evita rajadas UDP em links de internet/TURN)
+                    var baseKbps = ((long)targetWidth * targetHeight * targetFps) / 28000.0;
+                    var targetKbps = Math.Clamp((int)Math.Round(baseKbps * (quality / 68.0)), 600, 2200);
 
                     _vp8Encoder ??= new RealtimeVp8ScreenEncoder();
                     var vp8Payload = _vp8Encoder.EncodeBgra(

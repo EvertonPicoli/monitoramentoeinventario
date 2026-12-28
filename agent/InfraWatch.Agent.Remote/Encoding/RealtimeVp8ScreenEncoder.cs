@@ -357,7 +357,7 @@ public sealed unsafe class RealtimeVp8ScreenEncoder : IDisposable
             SetControlOrThrow(ctx, Vp8eEncControlId.VP8E_SET_STATIC_THRESHOLD, 1u);
             SetControlOrThrow(ctx, Vp8eEncControlId.VP8E_SET_NOISE_SENSITIVITY, 0u);
             SetControlOrThrow(ctx, Vp8eEncControlId.VP8E_SET_TOKEN_PARTITIONS, 2);
-            SetControlOrThrow(ctx, Vp8eEncControlId.VP8E_SET_MAX_INTRA_BITRATE_PCT, 300u);
+            SetControlOrThrow(ctx, Vp8eEncControlId.VP8E_SET_MAX_INTRA_BITRATE_PCT, 180u);
 
             imgHolder = new VpxImage();
             var allocated = VpxImage.VpxImgAlloc(
