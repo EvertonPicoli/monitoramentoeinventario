@@ -39,7 +39,7 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
   const [command, setCommand] = useState('');
   const [shellType, setShellType] = useState<'PowerShell' | 'Cmd'>('PowerShell');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
+  const [sessionCommandIds, setSessionCommandIds] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const commandsQuery = useQuery({
@@ -51,29 +51,42 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
       }),
     enabled: Boolean(deviceId),
     refetchInterval: (query) => {
+      if (sessionCommandIds.length === 0) return false;
       const data = query.state.data ?? [];
-      const hasPending = data.some((c) => c.status === 'Pending' || c.status === 'Running' || c.status === 'Dispatched');
-      return hasPending ? 2000 : 10_000;
+      const hasPending = data.some(
+        (c) =>
+          sessionCommandIds.includes(c.id) &&
+          (c.status === 'Pending' || c.status === 'Running' || c.status === 'Dispatched')
+      );
+      return hasPending ? 2000 : false;
     },
   });
 
   const runMutation = useMutation({
     mutationFn: async (payload: string) => {
-      await api.post('/api/v1/rmm/commands', {
-        deviceId,
-        commandType: shellType,
-        payload,
-        timeoutSeconds: 120,
-      });
+      const created = await api.post<{ id?: string; commands?: Array<{ id: string }> } | RemoteCommandItem[]>(
+        '/api/v1/rmm/commands',
+        {
+          deviceId,
+          commandType: shellType,
+          payload,
+          timeoutSeconds: 120,
+        }
+      );
+      if (Array.isArray(created)) return created[0]?.id;
+      return created?.id ?? created?.commands?.[0]?.id;
     },
-    onSuccess: () => {
+    onSuccess: (createdId) => {
       setCommand('');
+      if (createdId) {
+        setSessionCommandIds((prev) => (prev.includes(createdId) ? prev : [...prev, createdId]));
+      }
       void queryClient.invalidateQueries({ queryKey: ['device-terminal-commands', deviceId] });
     },
   });
 
   const items = (commandsQuery.data ?? [])
-    .filter((c) => !hiddenIds.has(c.id))
+    .filter((c) => sessionCommandIds.includes(c.id))
     .slice()
     .reverse();
 
@@ -95,8 +108,7 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
   };
 
   const clearView = () => {
-    const allIds = (commandsQuery.data ?? []).map((c) => c.id);
-    setHiddenIds(new Set(allIds));
+    setSessionCommandIds([]);
   };
 
   return (
