@@ -2,6 +2,20 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --tblr-primary: #0054a6;
+  --tblr-primary-rgb: 0, 84, 166;
+  --tblr-body-bg: #f6f8fb;
+  --tblr-font-sans-serif: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.dark {
+  --tblr-body-bg: #151f2c;
+  --tblr-body-color: #eef1f4;
+  --tblr-card-bg: #1b2434;
+  --tblr-border-color: #243044;
+}
+
 @layer base {
   html {
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";

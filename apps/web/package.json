@@ -13,6 +13,7 @@
     "@formkit/auto-animate": "^0.11.0",
     "@hookform/resolvers": "^3.9.1",
     "@microsoft/signalr": "^8.0.7",
+    "@tabler/core": "^1.8.7",
     "@tanstack/react-query": "^5.62.7",
     "@tanstack/react-table": "^8.20.6",
     "clsx": "^2.1.1",

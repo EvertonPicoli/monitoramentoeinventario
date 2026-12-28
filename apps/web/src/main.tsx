@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { App } from '@/App';
+import '@tabler/core/dist/css/tabler.min.css';
 import './index.css';
 
 const queryClient = new QueryClient({
