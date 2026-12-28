@@ -57,6 +57,7 @@ export function AgentsPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [deployFeedback, setDeployFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [deployingTarget, setDeployingTarget] = useState<string | null>(null);
+  const [updatingDeviceIds, setUpdatingDeviceIds] = useState<Set<string>>(() => new Set());
   const [deletingAgentId, setDeletingAgentId] = useState<string | null>(null);
   const [deletingReleaseId, setDeletingReleaseId] = useState<string | null>(null);
   const [agentToDelete, setAgentToDelete] = useState<{ id: string; hostname: string } | null>(null);
@@ -146,6 +147,17 @@ export function AgentsPage() {
       });
     },
     onSuccess: (_data, variables) => {
+      if (variables.deployAll) {
+        const latestNorm = String(latestVersion ?? '').trim().replace(/^v/i, '');
+        const ids = (agentsQuery.data ?? [])
+          .filter((a) => latestNorm && String(a.agentVersion ?? '').trim().replace(/^v/i, '') !== latestNorm)
+          .map((a) => a.deviceId)
+          .filter(Boolean);
+        setUpdatingDeviceIds((prev) => new Set([...prev, ...ids]));
+      } else if (variables.deviceId) {
+        const devId = variables.deviceId;
+        setUpdatingDeviceIds((prev) => new Set([...prev, devId]));
+      }
       setDeployFeedback({
         type: 'success',
         message: variables.deployAll
@@ -515,24 +527,32 @@ export function AgentsPage() {
                                 Desatualizado
                               </span>
                               {latestRelease && canManageOta && (
-                                <button
-                                  type="button"
-                                  disabled={deployMutation.isPending}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    deployMutation.mutate({
-                                      releaseId: latestRelease.id,
-                                      deviceId: a.deviceId,
-                                      targetKey: deviceTargetKey,
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                                >
-                                  {deployingTarget === deviceTargetKey && (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  )}
-                                  Atualizar
-                                </button>
+                                (() => {
+                                  const isUpdating =
+                                    deployingTarget === deviceTargetKey ||
+                                    updatingDeviceIds.has(a.deviceId) ||
+                                    /atualizando|downloading|installing|pending|pendente/i.test(a.updateStatus ?? '');
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={deployMutation.isPending || isUpdating}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deployMutation.mutate({
+                                          releaseId: latestRelease.id,
+                                          deviceId: a.deviceId,
+                                          targetKey: deviceTargetKey,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700 disabled:cursor-wait disabled:opacity-80"
+                                    >
+                                      {isUpdating && (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      )}
+                                      {isUpdating ? 'Atualizando...' : 'Atualizar'}
+                                    </button>
+                                  );
+                                })()
                               )}
                             </>
                           )
