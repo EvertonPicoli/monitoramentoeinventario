@@ -124,14 +124,17 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
   );
 
   useEffect(() => {
-    void loadDirectory('C:\\');
+    let cancelled = false;
     void (async () => {
+      await loadDirectory('C:\\');
+      if (cancelled) return;
       try {
         const res = await runPowerShellAndWait(
           deviceId,
           "Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path $_.Root } | Select-Object -ExpandProperty Root | ConvertTo-Json -Compress",
-          20_000
+          15_000
         );
+        if (cancelled) return;
         const raw = (res.stdOut ?? '').trim();
         if (raw) {
           const parsed = JSON.parse(raw);
@@ -142,6 +145,9 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
         // Mantém fallback ['C:\\'] caso falhe a detecção de unidades
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [deviceId, loadDirectory]);
 
   const handleNavigate = (e: React.FormEvent) => {
