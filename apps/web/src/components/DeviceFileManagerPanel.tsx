@@ -86,6 +86,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [transferProgress, setTransferProgress] = useState<{ label: string; percent: number } | null>(null);
 
   const loadDirectory = useCallback(
     async (targetPath: string) => {
@@ -176,32 +177,58 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
   };
 
   const handleDownload = async (entry: FileEntry) => {
-    if (entry.size > 4 * 1024 * 1024) {
-      setError('Para download direto via RMM o limite é 4 MB. Para arquivos maiores, use o Acesso Remoto.');
+    const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+    if (entry.size > MAX_DOWNLOAD_BYTES) {
+      setError('O limite para download direto é 100 MB.');
       return;
     }
+    const CHUNK_SIZE = 512 * 1024;
     setLoading(true);
     setError(null);
+    setTransferProgress({ label: `Baixando ${entry.name}...`, percent: 0 });
     try {
-      const result = await runPowerShellAndWait(
-        deviceId,
-        `[Convert]::ToBase64String([IO.File]::ReadAllBytes('${escapePsSingleQuoted(entry.fullName)}'))`,
-        40_000
-      );
-      const b64 = (result.stdOut ?? '').replace(/\s+/g, '');
-      if (!b64) throw new Error(result.stdErr || 'Não foi possível ler o arquivo.');
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const blob = new Blob([bytes]);
+      const safePath = escapePsSingleQuoted(entry.fullName);
+      const chunks: Uint8Array[] = [];
+      let offset = 0;
+
+      while (offset < entry.size || (entry.size === 0 && offset === 0)) {
+        const toRead = Math.min(CHUNK_SIZE, Math.max(0, entry.size - offset));
+        const script = toRead === 0
+          ? "''"
+          : `$fs=[IO.File]::OpenRead('${safePath}'); try { $fs.Seek(${offset},'Begin') | Out-Null; $buf=New-Object byte[] ${toRead}; $n=$fs.Read($buf,0,${toRead}); if($n -gt 0){[Convert]::ToBase64String($buf,0,$n)} } finally { $fs.Dispose() }`;
+        const result = await runPowerShellAndWait(deviceId, script, 60_000);
+        if (result.stdErr && !result.stdOut && toRead > 0) {
+          throw new Error(result.stdErr);
+        }
+        const b64 = (result.stdOut ?? '').replace(/\s+/g, '');
+        if (b64) {
+          chunks.push(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        }
+        offset += Math.max(toRead, 1);
+        const pct = entry.size > 0 ? Math.min(100, Math.round((offset / entry.size) * 100)) : 100;
+        setTransferProgress({ label: `Baixando ${entry.name}...`, percent: pct });
+        if (entry.size === 0) break;
+      }
+
+      const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Uint8Array(totalLen);
+      let pos = 0;
+      for (const c of chunks) {
+        merged.set(c, pos);
+        pos += c.length;
+      }
+      const blob = new Blob([merged]);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = entry.name;
       a.click();
       URL.revokeObjectURL(url);
-      setStatusMsg(`Download de "${entry.name}" concluído.`);
+      setStatusMsg(`Download de "${entry.name}" (${formatBytes(entry.size)}) concluído.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao baixar arquivo.');
     } finally {
+      setTransferProgress(null);
       setLoading(false);
     }
   };
@@ -210,29 +237,49 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setError('Para upload direto via RMM o limite é 2 MB.');
+    const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError('O limite para envio direto é 250 MB.');
       return;
     }
+    const CHUNK_SIZE = 512 * 1024;
     setLoading(true);
     setError(null);
+    setTransferProgress({ label: `Enviando ${file.name}...`, percent: 0 });
     try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      const b64 = btoa(binary);
       const sep = currentPath.endsWith('\\') ? '' : '\\';
       const dest = `${currentPath}${sep}${file.name}`;
-      await runPowerShellAndWait(
-        deviceId,
-        `[IO.File]::WriteAllBytes('${escapePsSingleQuoted(dest)}', [Convert]::FromBase64String('${b64}')); 'OK'`,
-        40_000
-      );
-      setStatusMsg(`Arquivo "${file.name}" enviado para ${currentPath}.`);
+      const safeDest = escapePsSingleQuoted(dest);
+
+      // Cria/limpa arquivo destino
+      await runPowerShellAndWait(deviceId, `[IO.File]::WriteAllBytes('${safeDest}', @()); 'OK'`, 30_000);
+
+      let offset = 0;
+      while (offset < file.size) {
+        const slice = file.slice(offset, offset + CHUNK_SIZE);
+        const buf = await slice.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        const b64 = btoa(binary);
+
+        const script = `$b=[Convert]::FromBase64String('${b64}'); $fs=[IO.File]::Open('${safeDest}','Append','Write'); try { $fs.Write($b,0,$b.Length) } finally { $fs.Dispose() }; 'OK'`;
+        const res = await runPowerShellAndWait(deviceId, script, 60_000);
+        if (res.stdErr && !res.stdOut) {
+          throw new Error(res.stdErr);
+        }
+
+        offset += bytes.length;
+        const pct = Math.min(100, Math.round((offset / file.size) * 100));
+        setTransferProgress({ label: `Enviando ${file.name} (${formatBytes(offset)} / ${formatBytes(file.size)})`, percent: pct });
+      }
+
+      setStatusMsg(`Arquivo "${file.name}" (${formatBytes(file.size)}) enviado para ${currentPath}.`);
       await loadDirectory(currentPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao enviar arquivo.');
+    } finally {
+      setTransferProgress(null);
       setLoading(false);
     }
   };
@@ -246,7 +293,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
             Gerenciador de Arquivos Remoto — {deviceName || deviceId.slice(0, 8)}
           </h3>
           <p className="text-[11px] text-slate-500">
-            Navegue, crie pastas, exclua, baixe (até 4 MB) ou envie arquivos (até 2 MB) sem abrir o acesso remoto.
+            Navegue, crie pastas, exclua, baixe (até 100 MB) ou envie arquivos grandes (até 250 MB) em blocos sem abrir o acesso remoto.
           </p>
         </div>
 
@@ -336,6 +383,24 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
             Cancelar
           </button>
         </form>
+      )}
+
+      {transferProgress && (
+        <div className="border-b border-brand-200 bg-brand-50 px-4 py-2 dark:border-brand-900/50 dark:bg-brand-950/30">
+          <div className="mb-1 flex items-center justify-between text-xs font-medium text-brand-700 dark:text-brand-300">
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {transferProgress.label}
+            </span>
+            <span className="font-mono font-bold">{transferProgress.percent}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-brand-100 dark:bg-brand-900/50">
+            <div
+              className="h-full rounded-full bg-brand-600 transition-all"
+              style={{ width: `${transferProgress.percent}%` }}
+            />
+          </div>
+        </div>
       )}
 
       {error && (
