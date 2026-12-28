@@ -62,32 +62,41 @@ internal static class Program
         return 0;
     }
 
+    private static SupportChatForm? _activeSupportChatForm;
+
     internal static void LaunchSupportChatWindow()
     {
+        if (_activeSupportChatForm is { IsDisposed: false })
+        {
+            const int SW_RESTORE = 9;
+            ShowWindow(_activeSupportChatForm.Handle, SW_RESTORE);
+            _activeSupportChatForm.BringToFront();
+            _activeSupportChatForm.Activate();
+            return;
+        }
+
         using var requestForm = new SupportRequestForm();
         if (requestForm.ShowDialog() != DialogResult.OK)
         {
             return;
         }
 
-        var exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath))
-        {
-            return;
-        }
-
         try
         {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = "--open-chat --confirmed",
-                UseShellExecute = true
-            });
+            var chatForm = new SupportChatForm();
+            chatForm.FormClosed += (_, _) => _activeSupportChatForm = null;
+            _activeSupportChatForm = chatForm;
+            chatForm.Show();
+            chatForm.BringToFront();
+            chatForm.Activate();
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignora falha ao iniciar janela de suporte
+            MessageBox.Show(
+                $"Não foi possível abrir a janela de atendimento: {ex.Message}",
+                "Abrir Chamado — Suporte TI",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
         }
     }
 
