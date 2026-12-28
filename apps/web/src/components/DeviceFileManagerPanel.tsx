@@ -46,7 +46,7 @@ async function runPowerShellAndWait(deviceId: string, script: string, maxWaitMs 
     '/api/v1/rmm/commands',
     {
       deviceId,
-      commandType: 'ExecutePowerShell',
+      commandType: 'PowerShell',
       payload: script,
       timeoutSeconds: 60,
     }

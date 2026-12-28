@@ -37,7 +37,7 @@ const QUICK_COMMANDS = [
 export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPanelProps) {
   const queryClient = useQueryClient();
   const [command, setCommand] = useState('');
-  const [shellType, setShellType] = useState<'ExecutePowerShell' | 'ExecuteCmd'>('ExecutePowerShell');
+  const [shellType, setShellType] = useState<'PowerShell' | 'Cmd'>('PowerShell');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -114,10 +114,10 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
           <div className="inline-flex rounded-md border border-slate-700 bg-[#0d1117] p-0.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setShellType('ExecutePowerShell')}
+              onClick={() => setShellType('PowerShell')}
               className={cn(
                 'rounded px-2 py-0.5 font-mono font-semibold transition',
-                shellType === 'ExecutePowerShell'
+                shellType === 'PowerShell'
                   ? 'bg-brand-600 text-white'
                   : 'text-slate-400 hover:text-white'
               )}
@@ -126,10 +126,10 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
             </button>
             <button
               type="button"
-              onClick={() => setShellType('ExecuteCmd')}
+              onClick={() => setShellType('Cmd')}
               className={cn(
                 'rounded px-2 py-0.5 font-mono font-semibold transition',
-                shellType === 'ExecuteCmd'
+                shellType === 'Cmd'
                   ? 'bg-brand-600 text-white'
                   : 'text-slate-400 hover:text-white'
               )}
@@ -173,7 +173,7 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
           </div>
         ) : items.length === 0 ? (
           <div className="text-slate-500">
-            Nenhum comando exibido. Digite um comando {shellType === 'ExecutePowerShell' ? 'PowerShell' : 'CMD'} abaixo e pressione Enter.
+            Nenhum comando exibido. Digite um comando {shellType === 'PowerShell' ? 'PowerShell' : 'CMD'} abaixo e pressione Enter.
           </div>
         ) : (
           items.map((item) => {
@@ -187,7 +187,7 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-emerald-400">
                     <span className="select-none font-bold">
-                      {item.commandType === 'ExecuteCmd' ? 'C:\\>' : 'PS C:\\>'}
+                      {item.commandType === 'Cmd' ? 'C:\\>' : 'PS C:\\>'}
                     </span>
                     <span className="break-all text-white">{item.payload}</span>
                   </div>
@@ -252,13 +252,13 @@ export function DeviceTerminalPanel({ deviceId, deviceName }: DeviceTerminalPane
         className="flex items-center gap-2 border-t border-slate-800 bg-[#161b22] px-4 py-2.5"
       >
         <span className="shrink-0 font-mono text-xs font-bold text-emerald-400">
-          {shellType === 'ExecuteCmd' ? 'C:\\>' : 'PS>'}
+          {shellType === 'Cmd' ? 'C:\\>' : 'PS>'}
         </span>
         <input
           type="text"
           value={command}
           onChange={(e) => setCommand(e.target.value)}
-          placeholder={`Digite um comando ${shellType === 'ExecutePowerShell' ? 'PowerShell' : 'CMD'} e pressione Enter...`}
+          placeholder={`Digite um comando ${shellType === 'PowerShell' ? 'PowerShell' : 'CMD'} e pressione Enter...`}
           className="flex-1 bg-transparent font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none"
         />
         <button
