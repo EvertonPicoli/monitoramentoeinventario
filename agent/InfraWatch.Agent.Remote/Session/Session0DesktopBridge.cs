@@ -378,24 +378,27 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
 
         try
         {
-            if (!WTSQueryUserToken(activeSessionId, out userToken))
+            if (!TryCreateSystemSessionToken(activeSessionId, out primaryToken))
             {
-                var err = Marshal.GetLastWin32Error();
-                _logger.LogWarning("WTSQueryUserToken falhou para SessionId={SessionId} (Win32Error={Error}).", activeSessionId, err);
-                return false;
-            }
+                if (!WTSQueryUserToken(activeSessionId, out userToken))
+                {
+                    var err = Marshal.GetLastWin32Error();
+                    _logger.LogWarning("WTSQueryUserToken falhou para SessionId={SessionId} (Win32Error={Error}).", activeSessionId, err);
+                    return false;
+                }
 
-            if (!DuplicateTokenEx(
-                    userToken,
-                    MaximumAllowed,
-                    nint.Zero,
-                    SecurityImpersonation,
-                    TokenPrimary,
-                    out primaryToken))
-            {
-                var err = Marshal.GetLastWin32Error();
-                _logger.LogWarning("DuplicateTokenEx falhou (Win32Error={Error}).", err);
-                return false;
+                if (!DuplicateTokenEx(
+                        userToken,
+                        MaximumAllowed,
+                        nint.Zero,
+                        SecurityImpersonation,
+                        TokenPrimary,
+                        out primaryToken))
+                {
+                    var err = Marshal.GetLastWin32Error();
+                    _logger.LogWarning("DuplicateTokenEx falhou (Win32Error={Error}).", err);
+                    return false;
+                }
             }
 
             var pipeSecurity = BuildPipeSecurity(userToken);
@@ -666,6 +669,53 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
 
         _helperSessionId = NoActiveSession;
     }
+
+    private static bool TryCreateSystemSessionToken(uint sessionId, out nint systemSessionToken)
+    {
+        systemSessionToken = nint.Zero;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0002 | 0x0001 | 0x0008 | 0x0100, out var currentToken))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!DuplicateTokenEx(
+                    currentToken,
+                    MaximumAllowed,
+                    nint.Zero,
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    out systemSessionToken))
+            {
+                systemSessionToken = nint.Zero;
+                return false;
+            }
+
+            // TokenSessionId = 12
+            if (!SetTokenInformation(systemSessionToken, 12, ref sessionId, sizeof(uint)))
+            {
+                CloseHandle(systemSessionToken);
+                systemSessionToken = nint.Zero;
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            CloseHandle(currentToken);
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool SetTokenInformation(nint tokenHandle, int tokenInformationClass, ref uint tokenInformation, int tokenInformationLength);
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();
