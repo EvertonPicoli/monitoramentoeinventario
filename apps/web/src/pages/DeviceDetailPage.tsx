@@ -52,6 +52,8 @@ import {
   DeviceScriptsTab,
   DeviceTerminalPowerTab,
 } from '@/components/rmm/DeviceRmmTabs';
+import { DeviceFileManagerPanel } from '@/components/DeviceFileManagerPanel';
+import { DeviceTerminalPanel } from '@/components/DeviceTerminalPanel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/EmptyState';
 import type {
   BackupJobItem,
@@ -97,6 +99,7 @@ const DEVICE_TABS = [
   { id: 'diagnostics', label: 'Diagnóstico' },
   { id: 'settings', label: 'Configurações' },
   { id: 'terminal', label: 'Terminal & Energia' },
+  { id: 'files', label: 'Arquivos' },
   { id: 'scripts', label: 'Scripts & Automações' },
 ] as const;
 
@@ -2183,7 +2186,20 @@ export function DeviceDetailPage() {
       )}
 
       {activeTab === 'terminal' && !isClientPortal && (
-        <DeviceTerminalPowerTab deviceId={device.id} companyId={device.companyId} />
+        <div className="space-y-6">
+          <DeviceTerminalPanel
+            deviceId={device.id}
+            deviceName={device.displayName || device.hostname}
+          />
+          <DeviceTerminalPowerTab deviceId={device.id} companyId={device.companyId} />
+        </div>
+      )}
+
+      {activeTab === 'files' && !isClientPortal && (
+        <DeviceFileManagerPanel
+          deviceId={device.id}
+          deviceName={device.displayName || device.hostname}
+        />
       )}
 
       {activeTab === 'scripts' && !isClientPortal && (
