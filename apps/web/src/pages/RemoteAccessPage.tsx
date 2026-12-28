@@ -557,6 +557,16 @@ export function RemoteAccessPage() {
 
     setConnectionState('ended');
     setStatusMessage('Sessão remota encerrada com segurança pelo operador.');
+
+    // Fecha a guia automaticamente quando aberta em nova aba pelo botão Conectar
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignora
+      }
+    }
+    window.close();
   }, []);
 
   // Voltar ao equipamento encerrando a sessão se ativa
