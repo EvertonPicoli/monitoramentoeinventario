@@ -25,8 +25,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Prepara diretório de DataProtection-Keys para o usuário não-root `app`
-RUN mkdir -p /home/app/.aspnet/DataProtection-Keys \
+# Prepara diretórios graváveis (DataProtection-Keys e App_Data) para o usuário não-root `app`
+RUN mkdir -p /home/app/.aspnet/DataProtection-Keys /app/App_Data/agent-updates \
     && chown -R app:app /home/app /app
 
 COPY --from=build --chown=app:app /app/publish ./
