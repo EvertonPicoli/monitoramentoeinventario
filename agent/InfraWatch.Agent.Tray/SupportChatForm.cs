@@ -29,9 +29,19 @@ public sealed class SupportChatForm : Form
     private bool _isBusy;
     private bool _isPolling;
     private string _lastRenderSignature = string.Empty;
+    private readonly string? _requesterName;
+    private readonly string? _contactInfo;
+    private readonly string? _problemDescription;
+    private bool _initialMessageSent;
 
-    public SupportChatForm()
+    public SupportChatForm(
+        string? requesterName = null,
+        string? contactInfo = null,
+        string? problemDescription = null)
     {
+        _requesterName = string.IsNullOrWhiteSpace(requesterName) ? null : requesterName.Trim();
+        _contactInfo = string.IsNullOrWhiteSpace(contactInfo) ? null : contactInfo.Trim();
+        _problemDescription = string.IsNullOrWhiteSpace(problemDescription) ? null : problemDescription.Trim();
         Text = WindowTitle;
         ShowIcon = false;
         Size = new Size(560, 640);
@@ -270,10 +280,15 @@ public sealed class SupportChatForm : Form
 
         try
         {
+            var effectiveName = _requesterName ?? Environment.UserName;
+            var subject = !string.IsNullOrWhiteSpace(_problemDescription)
+                ? (_problemDescription.Length > 80 ? _problemDescription[..80] + "..." : _problemDescription)
+                : "Atendimento via Área de Trabalho";
+
             var request = new OpenSupportTicketRequest
             {
-                RequesterName = Environment.UserName,
-                Subject = "Atendimento via Área de Trabalho",
+                RequesterName = effectiveName,
+                Subject = subject,
                 Priority = SupportTicketPriority.Normal,
                 ForceNew = forceNew
             };
@@ -298,6 +313,28 @@ public sealed class SupportChatForm : Form
             }
 
             ApplyTicketDetail(response.Detail, playSoundOnNewTechMessage: false);
+
+            if (!_initialMessageSent && _currentTicketId.HasValue && !string.IsNullOrWhiteSpace(_problemDescription))
+            {
+                _initialMessageSent = true;
+                var initialBody =
+                    $"Solicitação de Atendimento\r\n" +
+                    $"Nome: {effectiveName}\r\n" +
+                    $"Contato: {_contactInfo ?? "Não informado"}\r\n" +
+                    $"Descrição: {_problemDescription}";
+                var sendRes = await _pipeClient.SendMessageAsync(
+                    _currentTicketId.Value,
+                    new SendTicketMessageRequest
+                    {
+                        Body = initialBody,
+                        SenderName = effectiveName
+                    });
+                if (sendRes.Success && sendRes.Detail is not null)
+                {
+                    ApplyTicketDetail(sendRes.Detail, playSoundOnNewTechMessage: false);
+                }
+            }
+
             _initialLoadCompleted = true;
             SetFooterStatus("Conectado • Atualização automática a cada 2,5 segundos", isError: false);
             _pollTimer.Start();

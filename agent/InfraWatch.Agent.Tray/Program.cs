@@ -83,7 +83,10 @@ internal static class Program
 
         try
         {
-            var chatForm = new SupportChatForm();
+            var chatForm = new SupportChatForm(
+                requestForm.RequesterName,
+                requestForm.ContactInfo,
+                requestForm.ProblemDescription);
             chatForm.FormClosed += (_, _) => _activeSupportChatForm = null;
             _activeSupportChatForm = chatForm;
             chatForm.Show();
