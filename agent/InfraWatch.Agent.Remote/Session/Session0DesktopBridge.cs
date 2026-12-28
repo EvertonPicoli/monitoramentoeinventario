@@ -378,27 +378,25 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
 
         try
         {
-            if (!TryCreateSystemSessionToken(activeSessionId, out primaryToken))
+            if (!WTSQueryUserToken(activeSessionId, out userToken))
             {
-                if (!WTSQueryUserToken(activeSessionId, out userToken))
-                {
-                    var err = Marshal.GetLastWin32Error();
-                    _logger.LogWarning("WTSQueryUserToken falhou para SessionId={SessionId} (Win32Error={Error}).", activeSessionId, err);
-                    return false;
-                }
+                var err = Marshal.GetLastWin32Error();
+                _logger.LogWarning("WTSQueryUserToken falhou para SessionId={SessionId} (Win32Error={Error}).", activeSessionId, err);
+                return false;
+            }
 
-                if (!DuplicateTokenEx(
-                        userToken,
-                        MaximumAllowed,
-                        nint.Zero,
-                        SecurityImpersonation,
-                        TokenPrimary,
-                        out primaryToken))
-                {
-                    var err = Marshal.GetLastWin32Error();
-                    _logger.LogWarning("DuplicateTokenEx falhou (Win32Error={Error}).", err);
-                    return false;
-                }
+            if (!TryCreateElevatedSystemSessionToken(activeSessionId, out primaryToken) &&
+                !DuplicateTokenEx(
+                    userToken,
+                    MaximumAllowed,
+                    nint.Zero,
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    out primaryToken))
+            {
+                var err = Marshal.GetLastWin32Error();
+                _logger.LogWarning("DuplicateTokenEx falhou (Win32Error={Error}).", err);
+                return false;
             }
 
             var pipeSecurity = BuildPipeSecurity(userToken);
@@ -670,43 +668,70 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
         _helperSessionId = NoActiveSession;
     }
 
-    private static bool TryCreateSystemSessionToken(uint sessionId, out nint systemSessionToken)
-    {
-        systemSessionToken = nint.Zero;
-        if (!OpenProcessToken(GetCurrentProcess(), 0x0002 | 0x0001 | 0x0008 | 0x0100, out var currentToken))
-        {
-            return false;
-        }
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
 
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQueryUserToken(uint sessionId, out nint phToken);
+
+    private bool TryCreateElevatedSystemSessionToken(uint sessionId, out nint elevatedToken)
+    {
+        elevatedToken = nint.Zero;
+        nint selfToken = nint.Zero;
         try
         {
+            if (!OpenProcessToken(GetCurrentProcess(), TokenDuplicate | TokenQuery | TokenAssignPrimary, out selfToken))
+            {
+                return false;
+            }
+
             if (!DuplicateTokenEx(
-                    currentToken,
+                    selfToken,
                     MaximumAllowed,
                     nint.Zero,
                     SecurityImpersonation,
                     TokenPrimary,
-                    out systemSessionToken))
+                    out elevatedToken))
             {
-                systemSessionToken = nint.Zero;
                 return false;
             }
 
-            // TokenSessionId = 12
-            if (!SetTokenInformation(systemSessionToken, 12, ref sessionId, sizeof(uint)))
+            uint targetSession = sessionId;
+            if (!SetTokenInformation(elevatedToken, TokenSessionId, ref targetSession, sizeof(uint)))
             {
-                CloseHandle(systemSessionToken);
-                systemSessionToken = nint.Zero;
+                var err = Marshal.GetLastWin32Error();
+                _logger.LogDebug("SetTokenInformation(TokenSessionId={SessionId}) falhou (Win32Error={Error}); usando token do usuário.", sessionId, err);
+                CloseHandle(elevatedToken);
+                elevatedToken = nint.Zero;
                 return false;
             }
 
+            _logger.LogInformation("Remote-helper será iniciado com token elevado (SYSTEM) na SessionId={SessionId} para suportar UIPI/Task Manager.", sessionId);
             return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Falha ao criar token elevado SYSTEM; usando fallback do usuário.");
+            if (elevatedToken != nint.Zero)
+            {
+                CloseHandle(elevatedToken);
+                elevatedToken = nint.Zero;
+            }
+            return false;
         }
         finally
         {
-            CloseHandle(currentToken);
+            if (selfToken != nint.Zero)
+            {
+                CloseHandle(selfToken);
+            }
         }
     }
+
+    private const uint TokenAssignPrimary = 0x0001;
+    private const uint TokenDuplicate = 0x0002;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenSessionId = 12;
 
     [DllImport("kernel32.dll")]
     private static extern nint GetCurrentProcess();
@@ -715,13 +740,11 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
     private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
 
     [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool SetTokenInformation(nint tokenHandle, int tokenInformationClass, ref uint tokenInformation, int tokenInformationLength);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint WTSGetActiveConsoleSessionId();
-
-    [DllImport("wtsapi32.dll", SetLastError = true)]
-    private static extern bool WTSQueryUserToken(uint sessionId, out nint phToken);
+    private static extern bool SetTokenInformation(
+        nint tokenHandle,
+        int tokenInformationClass,
+        ref uint tokenInformation,
+        uint tokenInformationLength);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool DuplicateTokenEx(
