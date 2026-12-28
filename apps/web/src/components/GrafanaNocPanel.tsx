@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type * as echarts from 'echarts';
 import { EChart } from '@/components/ui/EChart';
-import { formatPercent, formatTemp } from '@/lib/format';
+import { formatPercent, formatRelativeTime, formatTemp } from '@/lib/format';
 import type { DeviceSummary } from '@/types/api';
 
 interface GrafanaNocPanelProps {
@@ -400,6 +400,290 @@ export function GrafanaNocPanel({ companyName, devices, onOpenDevice }: GrafanaN
                 </button>
               );
             })}
+          </div>
+        </div>
+      </div>
+
+      {/* Seção Individual: Painel Grafana completo por computador */}
+      <div className="space-y-3 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#22262a] pb-2">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#3274d9]" />
+            <span className="font-mono text-xs font-bold tracking-wider text-white uppercase">
+              Painéis Individuais por Computador ({devices.length})
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-[#8e9297]">
+            Clique em um equipamento para abrir todos os sensores e histórico completo
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          {devices.map((device) => (
+            <DeviceGrafanaCard
+              key={device.id}
+              device={device}
+              onOpenDevice={onOpenDevice}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface DeviceGrafanaCardProps {
+  device: DeviceSummary;
+  onOpenDevice: (deviceId: string) => void;
+}
+
+function DeviceGrafanaCard({ device, onOpenDevice }: DeviceGrafanaCardProps) {
+  const name = displayName(device);
+  const cpu = getCpu(device);
+  const ram = getRam(device);
+  const disk = getDisk(device);
+  const health = getHealth(device);
+  const temp = device.maxTemperatureC ?? 0;
+  const alerts = device.openAlertsCount ?? 0;
+  const compliance = Math.max(0, Math.min(100, device.lastComplianceScore ?? 0));
+  const ip = device.primaryIpAddress || device.ipAddress || '—';
+  const lastSeen = formatRelativeTime(device.lastSeenAtUtc ?? device.lastSeenUtc);
+  const isOnline = device.status === 'Online';
+  const statusColor = isOnline
+    ? '#73bf69'
+    : device.status === 'Warning'
+      ? '#ff9830'
+      : device.status === 'Critical'
+        ? '#f2495c'
+        : '#8e9297';
+
+  const memoryDonutOption = useMemo<echarts.EChartsOption>(() => {
+    const used = Number(ram.toFixed(1));
+    const free = Math.max(0, Number((100 - used).toFixed(1)));
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: '#181b1f',
+        borderColor: '#2c3235',
+        textStyle: { color: '#d8d9da', fontSize: 11 },
+        formatter: '{b}: {c}%',
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: ['62%', '86%'],
+          center: ['50%', '50%'],
+          label: {
+            show: true,
+            position: 'center',
+            formatter: `${used.toFixed(0)}%`,
+            color: '#e6edf3',
+            fontSize: 14,
+            fontWeight: 700,
+          },
+          labelLine: { show: false },
+          data: [
+            { value: used, name: 'Usado', itemStyle: { color: metricColor(used, 75, 90) } },
+            { value: free, name: 'Livre', itemStyle: { color: '#22262a' } },
+          ],
+        },
+      ],
+    };
+  }, [ram]);
+
+  const cpuGaugeOption = useMemo<echarts.EChartsOption>(() => {
+    const val = Number(cpu.toFixed(1));
+    return {
+      backgroundColor: 'transparent',
+      series: [
+        {
+          type: 'gauge',
+          startAngle: 200,
+          endAngle: -20,
+          min: 0,
+          max: 100,
+          radius: '92%',
+          center: ['50%', '62%'],
+          progress: {
+            show: true,
+            width: 9,
+            itemStyle: { color: metricColor(val, 70, 88) },
+          },
+          axisLine: { lineStyle: { width: 9, color: [[1, '#22262a']] } },
+          pointer: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: { show: false },
+          title: { show: false },
+          detail: {
+            valueAnimation: true,
+            offsetCenter: [0, '-4%'],
+            fontSize: 15,
+            fontWeight: 700,
+            color: '#e6edf3',
+            formatter: '{value}%',
+          },
+          data: [{ value: val }],
+        },
+      ],
+    };
+  }, [cpu]);
+
+  const barsOption = useMemo<echarts.EChartsOption>(() => {
+    const tempPct = Math.max(0, Math.min(100, temp));
+    return {
+      backgroundColor: 'transparent',
+      grid: { left: 42, right: 38, top: 8, bottom: 8 },
+      xAxis: {
+        type: 'value',
+        max: 100,
+        show: false,
+      },
+      yAxis: {
+        type: 'category',
+        data: ['Saúde', 'Disco', 'Temp', 'RAM', 'CPU'],
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: '#8e9297', fontSize: 10 },
+      },
+      series: [
+        {
+          type: 'bar',
+          barWidth: 10,
+          showBackground: true,
+          backgroundStyle: { color: '#22262a', borderRadius: 3 },
+          label: {
+            show: true,
+            position: 'right',
+            color: '#d8d9da',
+            fontSize: 10,
+            fontFamily: 'monospace',
+            formatter: (params: { dataIndex: number }) => {
+              if (params.dataIndex === 0) return `${health}%`;
+              if (params.dataIndex === 1) return formatPercent(disk);
+              if (params.dataIndex === 2) return temp > 0 ? formatTemp(temp) : '—';
+              if (params.dataIndex === 3) return formatPercent(ram);
+              return formatPercent(cpu);
+            },
+          },
+          data: [
+            { value: health, itemStyle: { color: health >= 80 ? '#73bf69' : health >= 50 ? '#ff9830' : '#f2495c', borderRadius: 3 } },
+            { value: disk, itemStyle: { color: metricColor(disk, 75, 90), borderRadius: 3 } },
+            { value: tempPct, itemStyle: { color: temp > 0 ? metricColor(temp, 65, 80) : '#3c434a', borderRadius: 3 } },
+            { value: ram, itemStyle: { color: metricColor(ram, 75, 90), borderRadius: 3 } },
+            { value: cpu, itemStyle: { color: metricColor(cpu, 70, 88), borderRadius: 3 } },
+          ],
+        },
+      ],
+    };
+  }, [cpu, ram, disk, temp, health]);
+
+  return (
+    <div className="rounded-lg border border-[#22262a] bg-[#141619] p-3 transition hover:border-[#3c434a]">
+      {/* Cabeçalho do Computador */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#22262a] pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="h-2.5 w-2.5 shrink-0 rounded-full"
+            style={{ backgroundColor: statusColor, boxShadow: isOnline ? `0 0 8px ${statusColor}` : 'none' }}
+          />
+          <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => onOpenDevice(device.id)}
+              className="truncate text-left font-mono text-sm font-bold text-white hover:text-[#5794f2]"
+            >
+              {name}
+            </button>
+            <div className="truncate font-mono text-[10px] text-[#8e9297]">
+              {ip} • {device.operatingSystem || 'Windows'} • {lastSeen}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {alerts > 0 && (
+            <span className="rounded bg-[#f2495c]/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#f2495c]">
+              {alerts} {alerts === 1 ? 'alerta' : 'alertas'}
+            </span>
+          )}
+          <span
+            className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+            style={{ backgroundColor: `${statusColor}22`, color: statusColor }}
+          >
+            {device.status}
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenDevice(device.id)}
+            className="rounded border border-[#2c3235] bg-[#0b0c0e] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#d8d9da] transition hover:border-[#5794f2] hover:text-white"
+          >
+            Detalhes
+          </button>
+        </div>
+      </div>
+
+      {/* Grid interno estilo Grafana */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+        {/* CPU Gauge */}
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] p-2 sm:col-span-3">
+          <div className="text-center font-mono text-[10px] font-semibold text-[#8e9297] uppercase">
+            CPU
+          </div>
+          <EChart option={cpuGaugeOption} height={105} />
+        </div>
+
+        {/* Memória Donut */}
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] p-2 sm:col-span-3">
+          <div className="text-center font-mono text-[10px] font-semibold text-[#8e9297] uppercase">
+            Memória
+          </div>
+          <EChart option={memoryDonutOption} height={105} />
+        </div>
+
+        {/* Barras de Métricas */}
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] p-2 sm:col-span-6">
+          <div className="mb-0.5 font-mono text-[10px] font-semibold text-[#8e9297] uppercase">
+            Recursos &amp; Temperatura
+          </div>
+          <EChart option={barsOption} height={105} />
+        </div>
+      </div>
+
+      {/* Rodapé com Stats rápidos */}
+      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] px-2.5 py-1.5">
+          <div className="text-[10px] text-[#8e9297]">Disco Máx.</div>
+          <div className="font-mono text-sm font-bold tabular-nums" style={{ color: metricColor(disk, 75, 90) }}>
+            {formatPercent(disk)}
+          </div>
+        </div>
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] px-2.5 py-1.5">
+          <div className="text-[10px] text-[#8e9297]">Temperatura</div>
+          <div
+            className="font-mono text-sm font-bold tabular-nums"
+            style={{ color: temp > 0 ? metricColor(temp, 65, 80) : '#8e9297' }}
+          >
+            {temp > 0 ? formatTemp(temp) : '—'}
+          </div>
+        </div>
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] px-2.5 py-1.5">
+          <div className="text-[10px] text-[#8e9297]">Saúde</div>
+          <div
+            className="font-mono text-sm font-bold tabular-nums"
+            style={{ color: health >= 80 ? '#73bf69' : health >= 50 ? '#ff9830' : '#f2495c' }}
+          >
+            {health}%
+          </div>
+        </div>
+        <div className="rounded border border-[#22262a] bg-[#0b0c0e] px-2.5 py-1.5">
+          <div className="text-[10px] text-[#8e9297]">Conformidade</div>
+          <div
+            className="font-mono text-sm font-bold tabular-nums"
+            style={{ color: compliance >= 80 ? '#5794f2' : compliance >= 50 ? '#ff9830' : '#8e9297' }}
+          >
+            {compliance > 0 ? `${compliance}%` : '—'}
           </div>
         </div>
       </div>
