@@ -20,6 +20,7 @@ public interface IRemoteDesktopBackend : IAsyncDisposable
     bool IsSession0Bridge { get; }
     Task<IReadOnlyList<RemoteMonitorInfoDto>> GetMonitorsAsync(CancellationToken ct = default);
     Task<ScreenCaptureResult> CaptureFrameAsync(Guid sessionId, RemoteStreamSettingsDto settings, long sequenceNumber, CancellationToken ct = default);
+    Task<Vp8ScreenCaptureResult> CaptureVp8FrameAsync(Guid sessionId, RemoteStreamSettingsDto settings, bool forceKeyFrame, CancellationToken ct = default);
     Task<bool> InjectInputAsync(RemoteInputEventDto input, int monitorIndex = 0, CancellationToken ct = default);
     Task StopSessionAsync(CancellationToken ct = default);
 }
@@ -69,6 +70,16 @@ public sealed class DirectDesktopBackend : IRemoteDesktopBackend
         return Task.FromResult(result);
     }
 
+    public Task<Vp8ScreenCaptureResult> CaptureVp8FrameAsync(
+        Guid sessionId,
+        RemoteStreamSettingsDto settings,
+        bool forceKeyFrame,
+        CancellationToken ct = default)
+    {
+        var result = _capture.CaptureVp8Frame(sessionId, settings, forceKeyFrame);
+        return Task.FromResult(result);
+    }
+
     public Task<bool> InjectInputAsync(RemoteInputEventDto input, int monitorIndex = 0, CancellationToken ct = default)
     {
         var ok = _injector.Inject(input, monitorIndex);
@@ -100,7 +111,7 @@ internal static class RemoteHelperIpcProtocol
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    public static readonly System.Text.Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     public static string GetInputPipeName(string mainPipeName) => $"{mainPipeName}.input";
 }
@@ -111,7 +122,8 @@ internal sealed record HelperIpcRequest(
     RemoteStreamSettingsDto? Settings = null,
     long? SequenceNumber = null,
     RemoteInputEventDto? Input = null,
-    int MonitorIndex = 0
+    int MonitorIndex = 0,
+    bool ForceKeyFrame = false
 );
 
 internal sealed record HelperIpcResponse(
@@ -120,7 +132,12 @@ internal sealed record HelperIpcResponse(
     List<RemoteMonitorInfoDto>? Monitors = null,
     RemoteFrameDto? Frame = null,
     bool InputInjected = false,
-    bool SkippedUnchanged = false
+    bool SkippedUnchanged = false,
+    byte[]? Vp8Payload = null,
+    int Width = 0,
+    int Height = 0,
+    int MonitorIndex = 0,
+    bool IsKeyFrame = false
 );
 
 [SupportedOSPlatform("windows")]
@@ -193,6 +210,42 @@ public sealed class Session0HelperDesktopBackend : IRemoteDesktopBackend
             response.Frame,
             response.Error,
             response.SkippedUnchanged);
+    }
+
+    public async Task<Vp8ScreenCaptureResult> CaptureVp8FrameAsync(
+        Guid sessionId,
+        RemoteStreamSettingsDto settings,
+        bool forceKeyFrame,
+        CancellationToken ct = default)
+    {
+        var response = await SendCommandAsync(
+            new HelperIpcRequest(
+                Command: "capture-vp8",
+                SessionId: sessionId,
+                Settings: settings,
+                ForceKeyFrame: forceKeyFrame),
+            ct);
+
+        if (response is null)
+        {
+            return new Vp8ScreenCaptureResult(
+                Success: false,
+                Vp8Payload: null,
+                Width: 0,
+                Height: 0,
+                MonitorIndex: settings.MonitorIndex,
+                ErrorMessage: "Sem comunicação com o helper de desktop na sessão ativa do usuário.");
+        }
+
+        return new Vp8ScreenCaptureResult(
+            Success: response.Success,
+            Vp8Payload: response.Vp8Payload,
+            Width: response.Width,
+            Height: response.Height,
+            MonitorIndex: response.MonitorIndex,
+            IsKeyFrame: response.IsKeyFrame,
+            ErrorMessage: response.Error,
+            SkippedUnchanged: response.SkippedUnchanged);
     }
 
     public async Task<bool> InjectInputAsync(RemoteInputEventDto input, int monitorIndex = 0, CancellationToken ct = default)
@@ -943,6 +996,22 @@ public static class RemoteHelperHost
                     Error: result.ErrorMessage,
                     Frame: result.Frame,
                     SkippedUnchanged: result.SkippedUnchanged);
+            }
+
+            case "capture-vp8":
+            {
+                var sessionId = req.SessionId ?? Guid.Empty;
+                var settings = req.Settings ?? new RemoteStreamSettingsDto();
+                var result = capture.CaptureVp8Frame(sessionId, settings, req.ForceKeyFrame);
+                return new HelperIpcResponse(
+                    Success: result.Success,
+                    Error: result.ErrorMessage,
+                    SkippedUnchanged: result.SkippedUnchanged,
+                    Vp8Payload: result.Vp8Payload,
+                    Width: result.Width,
+                    Height: result.Height,
+                    MonitorIndex: result.MonitorIndex,
+                    IsKeyFrame: result.IsKeyFrame);
             }
 
             case "input":

@@ -26,15 +26,20 @@ public sealed class RemoteAccessClientService : BackgroundService
     private const int FileChunkSizeBytes = 512 * 1024; // 512 KB (legado)
     private const int StreamChunkSizeBytes = 4 * 1024 * 1024; // 4 MB (streaming HTTP)
     private const int MaxStreamChunkRetries = 3;
+    private const double IceServersCacheTtlSeconds = 300.0; // 5 minutos
 
     private readonly ICredentialStore _credentialStore;
     private readonly IRemoteDesktopBackend _desktopBackend;
     private readonly IOptions<AgentOptions> _options;
     private readonly ILogger<RemoteAccessClientService> _logger;
+    private readonly ILogger<WebRtcPeerManager> _webRtcLogger;
     private readonly IAgentStatusTracker? _statusTracker;
 
     private readonly ConcurrentDictionary<Guid, ActiveCaptureSession> _activeSessions = new();
     private readonly ConcurrentDictionary<string, PendingUpload> _pendingUploads = new();
+    private readonly SemaphoreSlim _iceServersCacheLock = new(1, 1);
+    private WebRtcIceServerDto[]? _cachedIceServers;
+    private long _cachedIceServersTimestampTicks;
     private HubConnection? _connection;
     private AgentIdentity? _activeIdentity;
     private WebRtcPeerManager? _webRtcManager;
@@ -44,13 +49,17 @@ public sealed class RemoteAccessClientService : BackgroundService
         IRemoteDesktopBackend desktopBackend,
         IOptions<AgentOptions> options,
         ILogger<RemoteAccessClientService> logger,
-        IAgentStatusTracker? statusTracker = null)
+        IAgentStatusTracker? statusTracker = null,
+        ILoggerFactory? loggerFactory = null)
     {
         _credentialStore = credentialStore;
         _desktopBackend = desktopBackend;
         _options = options;
         _logger = logger;
         _statusTracker = statusTracker;
+        _webRtcLogger = loggerFactory is not null
+            ? loggerFactory.CreateLogger<WebRtcPeerManager>()
+            : new DelegatingTypedLogger<WebRtcPeerManager>(logger);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -113,6 +122,12 @@ public sealed class RemoteAccessClientService : BackgroundService
         _statusTracker?.SetRemoteConnected(false);
         CleanupAllPendingUploads();
         await StopAllSessionsAsync();
+
+        if (_webRtcManager is not null)
+        {
+            await _webRtcManager.DisposeAsync();
+            _webRtcManager = null;
+        }
 
         if (_connection is not null)
         {
@@ -260,6 +275,7 @@ public sealed class RemoteAccessClientService : BackgroundService
 
         connection.On<Guid, RemoteStreamSettingsDto>("StartRemoteCapture", (sessionId, settings) =>
         {
+            _ = GetCachedIceServersAsync(connection, serviceStoppingToken);
             StartCaptureSession(sessionId, settings ?? new RemoteStreamSettingsDto(), serviceStoppingToken);
         });
 
@@ -293,7 +309,13 @@ public sealed class RemoteAccessClientService : BackgroundService
 
             if (_activeSessions.TryGetValue(sessionId, out var session))
             {
+                var monitorChanged = session.Settings.MonitorIndex != settings.MonitorIndex;
                 session.UpdateSettings(settings);
+                if (monitorChanged)
+                {
+                    _webRtcManager?.RequestKeyFrame(sessionId);
+                }
+
                 _logger.LogInformation(
                     "Configurações da sessão remota {SessionId} atualizadas: Quality={Quality}, MaxFps={MaxFps}, Scale={Scale}%, Monitor={Monitor}.",
                     sessionId,
@@ -336,7 +358,7 @@ public sealed class RemoteAccessClientService : BackgroundService
         });
 
         _webRtcManager = new WebRtcPeerManager(
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<WebRtcPeerManager>.Instance,
+            _webRtcLogger,
             async signal =>
             {
                 if (connection.State == HubConnectionState.Connected)
@@ -362,20 +384,79 @@ public sealed class RemoteAccessClientService : BackgroundService
                 }, serviceStoppingToken);
             });
 
-        connection.On<WebRtcSignalDto>("ReceiveWebRtcSignal", async signal =>
+        connection.On<WebRtcSignalDto>("ReceiveWebRtcSignal", signal =>
         {
-            if (_webRtcManager is null) return;
-            WebRtcIceServerDto[]? iceServers = null;
+            if (_webRtcManager is null || signal is null)
+            {
+                return;
+            }
+
+            // Desacopla do ReceiveLoop do SignalR para nunca causar deadlock ao chamar InvokeAsync("GetIceServers").
+            // A ordenação por sessão é garantida por _signalLocks e _pendingRemoteCandidates no WebRtcPeerManager.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    WebRtcIceServerDto[]? iceServers = null;
+                    if (string.Equals(signal.Type, "offer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        iceServers = await GetCachedIceServersAsync(connection, serviceStoppingToken);
+                    }
+
+                    await _webRtcManager.HandleSignalAsync(signal, iceServers);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Erro ao processar sinal WebRTC em background.");
+                }
+            }, serviceStoppingToken);
+        });
+    }
+
+    private async Task<WebRtcIceServerDto[]?> GetCachedIceServersAsync(HubConnection connection, CancellationToken ct)
+    {
+        var cached = _cachedIceServers;
+        var cachedTicks = Volatile.Read(ref _cachedIceServersTimestampTicks);
+        if (cached is { Length: > 0 } &&
+            cachedTicks != 0 &&
+            (Stopwatch.GetTimestamp() - cachedTicks) / (double)Stopwatch.Frequency < IceServersCacheTtlSeconds)
+        {
+            return cached;
+        }
+
+        await _iceServersCacheLock.WaitAsync(ct);
+        try
+        {
+            cached = _cachedIceServers;
+            cachedTicks = Volatile.Read(ref _cachedIceServersTimestampTicks);
+            if (cached is { Length: > 0 } &&
+                cachedTicks != 0 &&
+                (Stopwatch.GetTimestamp() - cachedTicks) / (double)Stopwatch.Frequency < IceServersCacheTtlSeconds)
+            {
+                return cached;
+            }
+
             try
             {
-                iceServers = await connection.InvokeAsync<WebRtcIceServerDto[]>("GetIceServers", serviceStoppingToken);
+                var fresh = await connection.InvokeAsync<WebRtcIceServerDto[]>("GetIceServers", ct);
+                if (fresh is { Length: > 0 })
+                {
+                    _cachedIceServers = fresh;
+                    Volatile.Write(ref _cachedIceServersTimestampTicks, Stopwatch.GetTimestamp());
+                    return fresh;
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                // usa STUN público padrão no WebRtcPeerManager
+                _logger.LogDebug(ex, "Falha ao obter GetIceServers do hub; utilizando cache anterior ou STUN público padrão.");
             }
-            await _webRtcManager.HandleSignalAsync(signal, iceServers);
-        });
+
+            return _cachedIceServers;
+        }
+        finally
+        {
+            _iceServersCacheLock.Release();
+        }
     }
 
     private async Task HandleListFilesAsync(
@@ -1139,6 +1220,7 @@ public sealed class RemoteAccessClientService : BackgroundService
             }
 
             var stopwatch = new Stopwatch();
+            var lastRtpSendTimestampTicks = 0L;
 
             while (!ct.IsCancellationRequested)
             {
@@ -1160,44 +1242,102 @@ public sealed class RemoteAccessClientService : BackgroundService
 
                 stopwatch.Restart();
 
-                var captureResult = await _desktopBackend.CaptureFrameAsync(
-                    session.SessionId,
-                    normalizedSettings,
-                    ++sequenceNumber,
-                    ct);
-
-                if (captureResult.Success)
+                var webRtcManager = _webRtcManager;
+                if (webRtcManager is not null && webRtcManager.IsRtpVideoReady(session.SessionId))
                 {
-                    if (!captureResult.SkippedUnchanged && captureResult.Frame is not null)
+                    var forceKeyFrame = webRtcManager.ConsumeKeyFrameRequest(session.SessionId);
+                    var vp8Result = await _desktopBackend.CaptureVp8FrameAsync(
+                        session.SessionId,
+                        normalizedSettings,
+                        forceKeyFrame,
+                        ct);
+
+                    if (vp8Result.Success)
                     {
-                        // Backpressure: no máximo 2 frames em voo simultaneamente sem bloquear o pipeline
-                        await inFlightSends.WaitAsync(ct);
-                        var frameToSend = captureResult.Frame;
-                        _ = SendFrameInBackgroundAsync(
-                            connection,
-                            frameToSend,
-                            session.SessionId,
-                            inFlightSends,
-                            () => Volatile.Read(ref lastErrorLogTicks),
-                            ticks => Volatile.Write(ref lastErrorLogTicks, ticks),
-                            ct);
+                        if (!vp8Result.SkippedUnchanged && vp8Result.Vp8Payload is { Length: > 0 })
+                        {
+                            var nowRtpTicks = Stopwatch.GetTimestamp();
+                            uint durationRtpUnits;
+                            if (lastRtpSendTimestampTicks == 0)
+                            {
+                                durationRtpUnits = (uint)Math.Clamp(Math.Round(90000.0 / targetFps), 1500.0, 90000.0);
+                            }
+                            else
+                            {
+                                var elapsedRtpSeconds = (nowRtpTicks - lastRtpSendTimestampTicks) / (double)Stopwatch.Frequency;
+                                durationRtpUnits = (uint)Math.Clamp(elapsedRtpSeconds * 90000.0, 1500.0, 90000.0);
+                            }
+
+                            if (webRtcManager.TrySendVp8Rtp(session.SessionId, durationRtpUnits, vp8Result.Vp8Payload))
+                            {
+                                lastRtpSendTimestampTicks = nowRtpTicks;
+                            }
+                            else
+                            {
+                                lastRtpSendTimestampTicks = 0;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var nowTicks = Stopwatch.GetTimestamp();
+                        var prevTicks = Volatile.Read(ref lastErrorLogTicks);
+                        if (prevTicks == 0 || (nowTicks - prevTicks) / (double)Stopwatch.Frequency > 10.0)
+                        {
+                            Volatile.Write(ref lastErrorLogTicks, nowTicks);
+                            _logger.LogWarning(
+                                "Captura VP8 indisponível na sessão {SessionId}: {Error}",
+                                session.SessionId,
+                                vp8Result.ErrorMessage ?? "Erro desconhecido");
+                        }
+
+                        await Task.Delay(500, ct);
+                        continue;
                     }
                 }
                 else
                 {
-                    var nowTicks = Stopwatch.GetTimestamp();
-                    var prevTicks = Volatile.Read(ref lastErrorLogTicks);
-                    if (prevTicks == 0 || (nowTicks - prevTicks) / (double)Stopwatch.Frequency > 10.0)
-                    {
-                        Volatile.Write(ref lastErrorLogTicks, nowTicks);
-                        _logger.LogWarning(
-                            "Captura indisponível na sessão {SessionId}: {Error}",
-                            session.SessionId,
-                            captureResult.ErrorMessage ?? "Erro desconhecido");
-                    }
+                    lastRtpSendTimestampTicks = 0;
 
-                    await Task.Delay(500, ct);
-                    continue;
+                    var captureResult = await _desktopBackend.CaptureFrameAsync(
+                        session.SessionId,
+                        normalizedSettings,
+                        ++sequenceNumber,
+                        ct);
+
+                    if (captureResult.Success)
+                    {
+                        if (!captureResult.SkippedUnchanged && captureResult.Frame is not null)
+                        {
+                            // Backpressure: no máximo 2 frames em voo simultaneamente sem bloquear o pipeline
+                            await inFlightSends.WaitAsync(ct);
+                            var frameToSend = captureResult.Frame;
+                            _ = SendFrameInBackgroundAsync(
+                                connection,
+                                frameToSend,
+                                session.SessionId,
+                                inFlightSends,
+                                () => Volatile.Read(ref lastErrorLogTicks),
+                                ticks => Volatile.Write(ref lastErrorLogTicks, ticks),
+                                ct);
+                        }
+                    }
+                    else
+                    {
+                        var nowTicks = Stopwatch.GetTimestamp();
+                        var prevTicks = Volatile.Read(ref lastErrorLogTicks);
+                        if (prevTicks == 0 || (nowTicks - prevTicks) / (double)Stopwatch.Frequency > 10.0)
+                        {
+                            Volatile.Write(ref lastErrorLogTicks, nowTicks);
+                            _logger.LogWarning(
+                                "Captura indisponível na sessão {SessionId}: {Error}",
+                                session.SessionId,
+                                captureResult.ErrorMessage ?? "Erro desconhecido");
+                        }
+
+                        await Task.Delay(500, ct);
+                        continue;
+                    }
                 }
 
                 stopwatch.Stop();
@@ -1395,5 +1535,29 @@ public sealed class RemoteAccessClientService : BackgroundService
                 _cts.Dispose();
             }
         }
+    }
+
+    private sealed class DelegatingTypedLogger<T> : ILogger<T>
+    {
+        private readonly ILogger _inner;
+
+        public DelegatingTypedLogger(ILogger inner)
+        {
+            _inner = inner;
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull =>
+            _inner.BeginScope(state);
+
+        public bool IsEnabled(LogLevel logLevel) =>
+            _inner.IsEnabled(logLevel);
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            _inner.Log(logLevel, eventId, state, exception, formatter);
     }
 }

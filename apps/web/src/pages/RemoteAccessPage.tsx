@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useWebRtcRemote } from '@/hooks/useWebRtcRemote';
+import { useWebRtcRemote, type WebRtcConnectionState } from '@/hooks/useWebRtcRemote';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -241,10 +241,13 @@ export function RemoteAccessPage() {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const connectionRef = useRef<HubConnection | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const [hubConnection, setHubConnection] = useState<HubConnection | null>(null);
+  const [webRtcSessionId, setWebRtcSessionId] = useState<string | null>(null);
   const settingsRef = useRef<RemoteStreamSettings>(INITIAL_SETTINGS);
   const lastMouseMoveTsRef = useRef<number>(0);
 
@@ -255,6 +258,10 @@ export function RemoteAccessPage() {
   const rafIdRef = useRef<number | null>(null);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const hasReceivedFrameRef = useRef<boolean>(false);
+  const hasRtpStreamRef = useRef<boolean>(false);
+  const videoFrameSamplesRef = useRef<Array<{ ts: number; frames: number }>>([]);
+  const webRtcStateRef = useRef<WebRtcConnectionState>('idle');
+  const webRtcRttMsRef = useRef<number | null>(null);
   const latestLatencyMsRef = useRef<number | null>(null);
   const frameTimestampsRef = useRef<number[]>([]);
 
@@ -270,6 +277,7 @@ export function RemoteAccessPage() {
   const [actualFps, setActualFps] = useState<number>(0);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [hasReceivedFrame, setHasReceivedFrame] = useState<boolean>(false);
+  const [hasRtpStream, setHasRtpStream] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isCanvasFocused, setIsCanvasFocused] = useState<boolean>(false);
 
@@ -310,20 +318,61 @@ export function RemoteAccessPage() {
     'Equipamento Remoto';
   const deviceIp = deviceQuery.data?.primaryIpAddress || deviceQuery.data?.ipAddress;
 
+  const resetRtpVideo = useCallback(() => {
+    hasRtpStreamRef.current = false;
+    setHasRtpStream(false);
+    videoFrameSamplesRef.current = [];
+    const video = videoRef.current;
+    if (video) {
+      video.onloadedmetadata = null;
+      video.onresize = null;
+      video.onloadeddata = null;
+      video.onplaying = null;
+      if (video.srcObject) {
+        video.srcObject = null;
+      }
+    }
+  }, []);
+
   // Atualiza FPS real e latência a cada 500ms (evita re-renders React a 25-30Hz)
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = performance.now();
-      const recent = frameTimestampsRef.current.filter((ts) => now - ts <= 1000);
-      frameTimestampsRef.current = recent;
-      setActualFps(recent.length);
-      setLatencyMs(latestLatencyMsRef.current);
+
+      if (hasRtpStreamRef.current && videoRef.current) {
+        const totalFrames = videoRef.current.getVideoPlaybackQuality?.()?.totalVideoFrames;
+        if (typeof totalFrames === 'number') {
+          const samples = videoFrameSamplesRef.current;
+          samples.push({ ts: now, frames: totalFrames });
+          while (samples.length > 2 && now - samples[1].ts >= 950) {
+            samples.shift();
+          }
+          if (samples.length >= 2) {
+            const oldest = samples[0];
+            const elapsedSec = (now - oldest.ts) / 1000;
+            const deltaFrames = Math.max(0, totalFrames - oldest.frames);
+            setActualFps(elapsedSec > 0 ? Math.round(deltaFrames / elapsedSec) : 0);
+          }
+        }
+      } else {
+        videoFrameSamplesRef.current = [];
+        const recent = frameTimestampsRef.current.filter((ts) => now - ts <= 1000);
+        frameTimestampsRef.current = recent;
+        setActualFps(recent.length);
+      }
+
+      if (webRtcStateRef.current === 'p2p' && webRtcRttMsRef.current !== null) {
+        setLatencyMs(webRtcRttMsRef.current);
+      } else if (webRtcStateRef.current !== 'p2p') {
+        setLatencyMs(latestLatencyMsRef.current);
+      }
     }, 500);
     return () => window.clearInterval(timer);
   }, []);
 
   // Limpeza de recursos GPU/rAF ao desmontar o componente
   useEffect(() => {
+    const videoEl = videoRef.current;
     return () => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
@@ -336,6 +385,9 @@ export function RemoteAccessPage() {
       if (downloadPollTimerRef.current !== null) {
         window.clearInterval(downloadPollTimerRef.current);
         downloadPollTimerRef.current = null;
+      }
+      if (videoEl) {
+        videoEl.srcObject = null;
       }
       pendingFrameRef.current = null;
     };
@@ -372,7 +424,9 @@ export function RemoteAccessPage() {
         if (targetCanvas.width !== w || targetCanvas.height !== h) {
           targetCanvas.width = w;
           targetCanvas.height = h;
-          setResolution({ width: w, height: h });
+          if (!hasRtpStreamRef.current) {
+            setResolution({ width: w, height: h });
+          }
         }
 
         let ctx = canvasCtxRef.current;
@@ -449,7 +503,59 @@ export function RemoteAccessPage() {
   const p2pPendingRef = useRef<{ seq: number; blob: Blob } | null>(null);
   const p2pChunkBuffersRef = useRef<Map<number, { total: number; received: number; parts: Uint8Array[] }>>(new Map());
 
+  const handleRemoteStream = useCallback((stream: MediaStream) => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.srcObject = stream;
+
+    const activateWhenDecoded = () => {
+      if (video.srcObject !== stream) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setResolution({ width: video.videoWidth, height: video.videoHeight });
+        if (!hasRtpStreamRef.current) {
+          hasRtpStreamRef.current = true;
+          setHasRtpStream(true);
+          hasReceivedFrameRef.current = true;
+          setHasReceivedFrame(true);
+          const initialFrames = video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+          videoFrameSamplesRef.current = [{ ts: performance.now(), frames: initialFrames }];
+        }
+      }
+    };
+
+    video.onloadedmetadata = () => {
+      if (video.srcObject !== stream) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setResolution({ width: video.videoWidth, height: video.videoHeight });
+      }
+      void video.play().catch(() => {});
+    };
+
+    video.onresize = () => {
+      if (video.srcObject !== stream) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setResolution({ width: video.videoWidth, height: video.videoHeight });
+        if (video.readyState >= 2) {
+          activateWhenDecoded();
+        }
+      }
+    };
+
+    video.onloadeddata = () => {
+      activateWhenDecoded();
+      void video.play().catch(() => {});
+    };
+
+    video.onplaying = () => {
+      activateWhenDecoded();
+    };
+
+    void video.play().catch(() => {});
+  }, []);
+
   const handleP2PVideoFrame = useCallback((rawData: ArrayBuffer) => {
+    if (hasRtpStreamRef.current) return;
     const view = new DataView(rawData);
     let seq: number;
     let jpegBlobPart: BlobPart;
@@ -518,7 +624,9 @@ export function RemoteAccessPage() {
         if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
           canvas.width = bitmap.width;
           canvas.height = bitmap.height;
-          setResolution({ width: bitmap.width, height: bitmap.height });
+          if (!hasRtpStreamRef.current) {
+            setResolution({ width: bitmap.width, height: bitmap.height });
+          }
         }
         const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false });
         if (ctx) {
@@ -547,12 +655,23 @@ export function RemoteAccessPage() {
     decodeAndDraw(seq, blob);
   }, []);
 
-  const { webRtcState, sendInputP2P } = useWebRtcRemote({
-    connection: connectionRef.current,
-    sessionId: sessionIdRef.current,
+  const { webRtcState, transportMode, rttMs, sendInputP2P } = useWebRtcRemote({
+    connection: hubConnection,
+    sessionId: webRtcSessionId,
     enabled: connectionState === 'connected',
+    onRemoteStream: handleRemoteStream,
     onVideoFrame: handleP2PVideoFrame,
   });
+
+  useEffect(() => {
+    webRtcStateRef.current = webRtcState;
+    webRtcRttMsRef.current = rttMs;
+    if (webRtcState === 'fallback') {
+      resetRtpVideo();
+    } else if (webRtcState === 'p2p' && rttMs !== null) {
+      setLatencyMs(rttMs);
+    }
+  }, [resetRtpVideo, rttMs, webRtcState]);
 
   const sendInput = useCallback((event: Omit<RemoteInputEvent, 'sessionId'>) => {
     const conn = connectionRef.current;
@@ -605,6 +724,8 @@ export function RemoteAccessPage() {
     const conn = connectionRef.current;
     const sessionId = sessionIdRef.current;
     sessionIdRef.current = null;
+    setWebRtcSessionId(null);
+    resetRtpVideo();
 
     if (conn) {
       if (sessionId && conn.state === HubConnectionState.Connected) {
@@ -620,11 +741,12 @@ export function RemoteAccessPage() {
         // ignora erro ao parar conexão
       }
       connectionRef.current = null;
+      setHubConnection(null);
     }
 
     setConnectionState('ended');
     setStatusMessage('Sessão remota encerrada com segurança pelo operador.');
-  }, []);
+  }, [resetRtpVideo]);
 
   // Voltar ao equipamento encerrando a sessão se ativa
   const handleBackToDevice = useCallback(async () => {
@@ -638,6 +760,8 @@ export function RemoteAccessPage() {
     const conn = connectionRef.current;
     const sessionId = sessionIdRef.current;
     sessionIdRef.current = null;
+    setWebRtcSessionId(null);
+    resetRtpVideo();
 
     if (conn) {
       if (sessionId && conn.state === HubConnectionState.Connected) {
@@ -645,10 +769,11 @@ export function RemoteAccessPage() {
       }
       await conn.stop().catch(() => {});
       connectionRef.current = null;
+      setHubConnection(null);
     }
 
     navigate(id ? `/devices/${id}` : '/devices');
-  }, [id, navigate]);
+  }, [id, navigate, resetRtpVideo]);
 
   // Conexão SignalR automática ao montar ou ao clicar em "Tentar Conectar Novamente"
   useEffect(() => {
@@ -660,16 +785,23 @@ export function RemoteAccessPage() {
     setInlineError(null);
     setHasReceivedFrame(false);
     hasReceivedFrameRef.current = false;
+    resetRtpVideo();
     setResolution(null);
     setLatencyMs(null);
     latestLatencyMsRef.current = null;
     frameTimestampsRef.current = [];
     pendingFrameRef.current = null;
+    p2pFrameSeqRef.current = 0;
+    p2pLastDrawnSeqRef.current = 0;
+    p2pIsDecodingRef.current = false;
+    p2pPendingRef.current = null;
+    p2pChunkBuffersRef.current.clear();
     if (readyBitmapRef.current) {
       readyBitmapRef.current.bitmap.close();
       readyBitmapRef.current = null;
     }
     sessionIdRef.current = null;
+    setWebRtcSessionId(null);
 
     const hubUrl = `${getApiBaseUrl()}/hubs/remote`;
     const connection = new HubConnectionBuilder()
@@ -681,9 +813,10 @@ export function RemoteAccessPage() {
       .build();
 
     connectionRef.current = connection;
+    setHubConnection(connection);
 
     connection.on('ReceiveFrame', (frame: RemoteFrame) => {
-      if (cancelled) return;
+      if (cancelled || hasRtpStreamRef.current) return;
       const nowPerf = performance.now();
       frameTimestampsRef.current.push(nowPerf);
 
@@ -726,6 +859,8 @@ export function RemoteAccessPage() {
                 ? arg1
                 : 'A sessão remota foi encerrada.';
         sessionIdRef.current = null;
+        setWebRtcSessionId(null);
+        resetRtpVideo();
         setConnectionState('ended');
         setStatusMessage(reason);
       }
@@ -879,6 +1014,8 @@ export function RemoteAccessPage() {
 
     connection.onreconnecting(() => {
       if (cancelled) return;
+      resetRtpVideo();
+      setWebRtcSessionId(null);
       setConnectionState('connecting');
       setStatusMessage('Reconectando ao canal remoto...');
     });
@@ -899,6 +1036,7 @@ export function RemoteAccessPage() {
           );
         } else {
           sessionIdRef.current = result.sessionId;
+          setWebRtcSessionId(result.sessionId);
           if (result.deviceHostname) setDeviceHostname(result.deviceHostname);
           setConnectionState('connected');
           setStatusMessage(null);
@@ -916,6 +1054,8 @@ export function RemoteAccessPage() {
     connection.onclose(() => {
       if (!cancelled && sessionIdRef.current) {
         sessionIdRef.current = null;
+        setWebRtcSessionId(null);
+        resetRtpVideo();
         setConnectionState('ended');
         setStatusMessage('Conexão com o servidor remoto encerrada.');
       }
@@ -951,6 +1091,7 @@ export function RemoteAccessPage() {
         }
 
         sessionIdRef.current = result.sessionId;
+        setWebRtcSessionId(result.sessionId);
         setConnectionState('connected');
         setStatusMessage(null);
         window.setTimeout(() => viewportRef.current?.focus(), 100);
@@ -984,13 +1125,11 @@ export function RemoteAccessPage() {
         void connection.stop().catch(() => {});
       }
     };
-  }, [id, reconnectToken, renderFrame]);
+  }, [id, reconnectToken, renderFrame, resetRtpVideo]);
 
-  // Cálculo de coordenadas normalizadas (0..1) em relação ao canvas renderizado
-  const getNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
+  // Cálculo de coordenadas normalizadas (0..1) em relação ao elemento de vídeo/canvas visível
+  const getNormalizedCoords = (e: React.MouseEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
     const normalizedX = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
@@ -998,7 +1137,7 @@ export function RemoteAccessPage() {
     return { normalizedX, normalizedY };
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     const now = performance.now();
     if (now - lastMouseMoveTsRef.current < 16) return;
@@ -1013,7 +1152,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
     viewportRef.current?.focus();
@@ -1028,7 +1167,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
 
@@ -1042,7 +1181,7 @@ export function RemoteAccessPage() {
     });
   };
 
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLElement>) => {
     if (connectionState !== 'connected') return;
     e.preventDefault();
 
@@ -1470,29 +1609,43 @@ export function RemoteAccessPage() {
               <Gauge className="h-3 w-3 text-slate-500" />
               <span className="tabular-nums text-slate-200">{actualFps} FPS</span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  webRtcState === 'p2p'
-                    ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
-                    : webRtcState === 'connecting'
-                      ? 'border border-amber-500/40 bg-amber-500/20 text-amber-300'
-                      : 'border border-slate-600/60 bg-slate-700/70 text-slate-300'
-                }`}
+                className={cn(
+                  'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                  webRtcState === 'p2p' && transportMode === 'turn'
+                    ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                    : webRtcState === 'p2p'
+                      ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                      : webRtcState === 'connecting'
+                        ? 'border border-amber-500/40 bg-amber-500/20 text-amber-300'
+                        : 'border border-slate-600/60 bg-slate-700/70 text-slate-300'
+                )}
                 title={
-                  webRtcState === 'p2p'
-                    ? 'Conectado diretamente P2P (WebRTC)'
-                    : webRtcState === 'connecting'
-                      ? 'Negociando conexão direta P2P...'
-                      : 'Usando Relay seguro via VPS (SignalR)'
+                  webRtcState === 'p2p' && transportMode === 'turn'
+                    ? 'Conectado via WebRTC UDP (TURN Brasil de baixa latência)'
+                    : webRtcState === 'p2p'
+                      ? 'Conectado diretamente P2P (WebRTC)'
+                      : webRtcState === 'connecting'
+                        ? 'Negociando conexão direta P2P...'
+                        : 'Usando Relay seguro via VPS (SignalR)'
                 }
               >
-                {webRtcState === 'p2p'
-                  ? 'P2P Direto'
-                  : webRtcState === 'connecting'
-                    ? 'P2P...'
-                    : 'Relay VPS'}
+                {webRtcState === 'p2p' && transportMode === 'turn'
+                  ? 'TURN Brasil'
+                  : webRtcState === 'p2p'
+                    ? 'P2P Direto'
+                    : webRtcState === 'connecting'
+                      ? 'P2P...'
+                      : 'Relay VPS'}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1" title="Latência estimada do frame">
+            <span
+              className="inline-flex items-center gap-1"
+              title={
+                webRtcState === 'p2p'
+                  ? 'Latência RTT real da conexão WebRTC'
+                  : 'Latência estimada do frame'
+              }
+            >
               <Activity className="h-3 w-3 text-slate-500" />
               <span
                 className={cn(
@@ -1780,7 +1933,25 @@ export function RemoteAccessPage() {
         onKeyUp={handleViewportKeyUp}
         className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-950 p-2 outline-none"
       >
-        {/* Canvas de vídeo remoto */}
+        {/* Vídeo nativo WebRTC RTP/UDP (VP8 com playout de latência mínima) */}
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          disablePictureInPicture
+          onMouseMove={handleCanvasMouseMove}
+          onMouseDown={handleCanvasMouseDown}
+          onMouseUp={handleCanvasMouseUp}
+          onWheel={handleCanvasWheel}
+          onContextMenu={(e) => e.preventDefault()}
+          className={cn(
+            'h-auto w-auto max-h-full max-w-full cursor-crosshair rounded border border-slate-800/80 bg-black shadow-2xl',
+            connectionState === 'connected' && hasRtpStream ? 'block' : 'hidden'
+          )}
+        />
+
+        {/* Canvas de vídeo remoto (Fallback DataChannel / SignalR JPEG) */}
         <canvas
           ref={canvasRef}
           onMouseMove={handleCanvasMouseMove}
@@ -1790,7 +1961,9 @@ export function RemoteAccessPage() {
           onContextMenu={(e) => e.preventDefault()}
           className={cn(
             'max-h-full max-w-full cursor-crosshair rounded border border-slate-800/80 bg-black shadow-2xl',
-            connectionState === 'connected' && hasReceivedFrame ? 'block' : 'hidden'
+            connectionState === 'connected' && hasReceivedFrame && !hasRtpStream
+              ? 'block'
+              : 'hidden'
           )}
         />
 

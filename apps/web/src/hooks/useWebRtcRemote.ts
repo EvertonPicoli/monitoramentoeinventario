@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HubConnection } from '@microsoft/signalr';
 
 export type WebRtcConnectionState = 'idle' | 'connecting' | 'p2p' | 'fallback';
+export type WebRtcTransportMode = 'none' | 'p2p' | 'turn';
 
 interface WebRtcIceServerDto {
   urls: string[];
@@ -18,12 +19,83 @@ interface WebRtcSignalDto {
   sdpMLineIndex?: number | null;
 }
 
+interface CandidatePairReport {
+  id: string;
+  type: string;
+  state?: string;
+  nominated?: boolean;
+  selected?: boolean;
+  currentRoundTripTime?: number;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+}
+
+interface CandidateReport {
+  id: string;
+  type: string;
+  candidateType?: string;
+}
+
 interface UseWebRtcRemoteOptions {
   connection: HubConnection | null;
   sessionId: string | null;
   enabled?: boolean;
   onRemoteStream?: (stream: MediaStream) => void;
   onVideoFrame?: (jpegData: ArrayBuffer) => void;
+}
+
+function extractActiveStats(
+  stats: RTCStatsReport
+): { rttMs: number | null; mode: 'p2p' | 'turn' } | null {
+  const transports: Array<{ selectedCandidatePairId?: string }> = [];
+  const candidates = new Map<string, CandidateReport>();
+  const pairs: CandidatePairReport[] = [];
+
+  stats.forEach((raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    const report = raw as Record<string, unknown>;
+    const type = report.type;
+    if (type === 'transport') {
+      transports.push(report as { selectedCandidatePairId?: string });
+    } else if (type === 'local-candidate' || type === 'remote-candidate') {
+      candidates.set(String(report.id), report as unknown as CandidateReport);
+    } else if (type === 'candidate-pair') {
+      pairs.push(report as unknown as CandidatePairReport);
+    }
+  });
+
+  const selectedPairId = transports.find(
+    (t) => typeof t.selectedCandidatePairId === 'string'
+  )?.selectedCandidatePairId;
+
+  const activePair =
+    pairs.find((p) => p.state === 'succeeded' && (p.nominated || p.selected)) ??
+    (selectedPairId
+      ? pairs.find((p) => p.id === selectedPairId && p.state === 'succeeded')
+      : undefined) ??
+    pairs.find((p) => p.state === 'succeeded');
+
+  if (!activePair) return null;
+
+  const rttMs =
+    typeof activePair.currentRoundTripTime === 'number'
+      ? Math.round(activePair.currentRoundTripTime * 1000)
+      : null;
+
+  const localCand = activePair.localCandidateId
+    ? candidates.get(activePair.localCandidateId)
+    : undefined;
+  const remoteCand = activePair.remoteCandidateId
+    ? candidates.get(activePair.remoteCandidateId)
+    : undefined;
+
+  const isRelay =
+    localCand?.candidateType === 'relay' || remoteCand?.candidateType === 'relay';
+
+  return {
+    rttMs,
+    mode: isRelay ? 'turn' : 'p2p',
+  };
 }
 
 /**
@@ -39,14 +111,33 @@ export function useWebRtcRemote({
   onVideoFrame,
 }: UseWebRtcRemoteOptions) {
   const [state, setState] = useState<WebRtcConnectionState>('idle');
+  const [transportMode, setTransportMode] = useState<WebRtcTransportMode>('none');
+  const [rttMs, setRttMs] = useState<number | null>(null);
+
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const inputChannelRef = useRef<RTCDataChannel | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
+  const statsTimerRef = useRef<number | null>(null);
+
+  const onRemoteStreamRef = useRef(onRemoteStream);
+  const onVideoFrameRef = useRef(onVideoFrame);
+
+  useEffect(() => {
+    onRemoteStreamRef.current = onRemoteStream;
+  }, [onRemoteStream]);
+
+  useEffect(() => {
+    onVideoFrameRef.current = onVideoFrame;
+  }, [onVideoFrame]);
 
   const cleanup = useCallback(() => {
     if (fallbackTimerRef.current !== null) {
       window.clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
+    }
+    if (statsTimerRef.current !== null) {
+      window.clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
     }
     try {
       inputChannelRef.current?.close();
@@ -78,30 +169,67 @@ export function useWebRtcRemote({
     if (!enabled || !connection || !sessionId || typeof RTCPeerConnection === 'undefined') {
       cleanup();
       setState('idle');
+      setTransportMode('none');
+      setRttMs(null);
       return;
     }
 
     let cancelled = false;
+    const pendingCandidates: RTCIceCandidateInit[] = [];
+    let remoteDescSet = false;
+
     setState('connecting');
+    setTransportMode('none');
+    setRttMs(null);
 
     const handleSignal = async (signal: WebRtcSignalDto) => {
       if (cancelled || !signal || signal.sessionId !== sessionId) return;
-      const pc = pcRef.current;
-      if (!pc) return;
       console.info('[WebRTC] received signal:', signal.type, signal.candidate ?? '');
 
-      try {
-        if (signal.type === 'answer' && signal.sdp) {
-          await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
-        } else if (signal.type === 'candidate' && signal.candidate) {
-          await pc.addIceCandidate({
-            candidate: signal.candidate,
-            sdpMid: signal.sdpMid ?? undefined,
-            sdpMLineIndex: signal.sdpMLineIndex ?? undefined,
-          });
+      if (signal.type === 'candidate' && signal.candidate) {
+        const cleanMid = signal.sdpMid && signal.sdpMid.length > 0 ? signal.sdpMid : undefined;
+        const cleanMLineIndex =
+          signal.sdpMLineIndex ?? (cleanMid === undefined ? 0 : undefined);
+        const candidateInit: RTCIceCandidateInit = {
+          candidate: signal.candidate,
+          sdpMid: cleanMid,
+          sdpMLineIndex: cleanMLineIndex,
+        };
+
+        const pc = pcRef.current;
+        if (!pc || !remoteDescSet) {
+          pendingCandidates.push(candidateInit);
+          return;
         }
-      } catch {
-        // se falhar sinalização, mantém fallback SignalR ativo
+
+        try {
+          await pc.addIceCandidate(candidateInit);
+        } catch {
+          // ignora candidato inválido/tardio sem derrubar a negociação
+        }
+        return;
+      }
+
+      if (signal.type === 'answer' && signal.sdp) {
+        const pc = pcRef.current;
+        if (!pc) return;
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
+          if (cancelled) return;
+          remoteDescSet = true;
+
+          const buffered = pendingCandidates.splice(0);
+          for (const candidateInit of buffered) {
+            if (cancelled) break;
+            try {
+              await pc.addIceCandidate(candidateInit);
+            } catch {
+              // ignora candidato individual incompatível
+            }
+          }
+        } catch {
+          // se falhar sinalização, mantém fallback SignalR ativo
+        }
       }
     };
 
@@ -122,6 +250,21 @@ export function useWebRtcRemote({
         const pc = new RTCPeerConnection({ iceServers });
         pcRef.current = pc;
 
+        const pollStats = async () => {
+          if (cancelled || pc.connectionState !== 'connected') return;
+          try {
+            const stats = await pc.getStats();
+            if (cancelled || pc.connectionState !== 'connected') return;
+            const extracted = extractActiveStats(stats);
+            if (extracted) {
+              setRttMs(extracted.rttMs);
+              setTransportMode(extracted.mode);
+            }
+          } catch {
+            // ignora erro transitório em getStats
+          }
+        };
+
         const dc = pc.createDataChannel('infrawatch-input', { ordered: true });
         inputChannelRef.current = dc;
 
@@ -130,16 +273,28 @@ export function useWebRtcRemote({
         const videoDc = pc.createDataChannel('infrawatch-video', { ordered: false, maxRetransmits: 0 });
         videoDc.binaryType = 'arraybuffer';
         videoDc.onmessage = (event) => {
-          if (event.data instanceof ArrayBuffer && onVideoFrame) {
-            onVideoFrame(event.data);
+          if (event.data instanceof ArrayBuffer) {
+            onVideoFrameRef.current?.(event.data);
           }
         };
 
         pc.ontrack = (event) => {
-          const stream = event.streams[0];
-          if (stream && onRemoteStream) {
-            onRemoteStream(stream);
+          const receiver = event.receiver as RTCRtpReceiver & {
+            playoutDelayHint?: number;
+            jitterBufferTarget?: number;
+          };
+          try {
+            if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
+          } catch {
+            // ignora em browsers que não suportam o hint
           }
+          try {
+            if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+          } catch {
+            // ignora em browsers que não suportam o hint
+          }
+          const stream = event.streams?.[0] ?? new MediaStream([event.track]);
+          onRemoteStreamRef.current?.(stream);
         };
 
         pc.onicecandidate = (event) => {
@@ -162,19 +317,31 @@ export function useWebRtcRemote({
               fallbackTimerRef.current = null;
             }
             setState('p2p');
+            void pollStats();
+            if (statsTimerRef.current !== null) {
+              window.clearInterval(statsTimerRef.current);
+            }
+            statsTimerRef.current = window.setInterval(() => {
+              void pollStats();
+            }, 1000);
           } else if (
             pc.connectionState === 'failed' ||
-            pc.connectionState === 'disconnected' ||
             pc.connectionState === 'closed'
           ) {
+            cleanup();
+            setTransportMode('none');
+            setRttMs(null);
             setState('fallback');
           }
         };
 
-        // Timeout de segurança: se não fechar P2P/TURN em 15s, permanece no Relay SignalR/JPEG.
+        // Timeout de segurança: se não fechar P2P/TURN em 15s, encerra o peer pendente e permanece no Relay SignalR/JPEG.
         fallbackTimerRef.current = window.setTimeout(() => {
           if (!cancelled && pc.connectionState !== 'connected') {
             console.warn('[WebRTC] timeout (15s), falling back to SignalR Relay. state=', pc.connectionState);
+            cleanup();
+            setTransportMode('none');
+            setRttMs(null);
             setState('fallback');
           }
         }, 15000);
@@ -189,7 +356,11 @@ export function useWebRtcRemote({
           sdp: offer.sdp,
         });
       } catch {
-        if (!cancelled) setState('fallback');
+        if (!cancelled) {
+          setTransportMode('none');
+          setRttMs(null);
+          setState('fallback');
+        }
       }
     };
 
@@ -200,10 +371,12 @@ export function useWebRtcRemote({
       connection.off('ReceiveWebRtcSignal', handleSignal);
       cleanup();
     };
-  }, [cleanup, connection, enabled, onRemoteStream, sessionId]);
+  }, [cleanup, connection, enabled, sessionId]);
 
   return {
     webRtcState: state,
+    transportMode,
+    rttMs,
     isP2PConnected: state === 'p2p',
     sendInputP2P,
   };

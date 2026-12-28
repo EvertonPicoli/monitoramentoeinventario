@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using InfraWatch.Agent.Remote.Encoding;
 using InfraWatch.Contracts.Remote;
 
 namespace InfraWatch.Agent.Remote.Capture;
@@ -33,6 +34,17 @@ public sealed record ScreenCaptureResult(
     bool SkippedUnchanged = false
 );
 
+public sealed record Vp8ScreenCaptureResult(
+    bool Success,
+    byte[]? Vp8Payload,
+    int Width,
+    int Height,
+    int MonitorIndex,
+    bool IsKeyFrame = false,
+    string? ErrorMessage = null,
+    bool SkippedUnchanged = false
+);
+
 [SupportedOSPlatform("windows")]
 public sealed class WindowsScreenCapture : IDisposable
 {
@@ -42,6 +54,7 @@ public sealed class WindowsScreenCapture : IDisposable
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
     private const double KeepAliveIntervalSeconds = 1.5;
+    private const double Vp8KeepAliveIntervalSeconds = 0.35;
     private const double MonitorCacheTtlSeconds = 2.0;
 
     private static readonly nint DpiAwarenessContextPerMonitorAwareV2 = new(-4);
@@ -71,6 +84,15 @@ public sealed class WindowsScreenCapture : IDisposable
     private int _lastJpegLength;
     private ulong _lastFrameHash;
     private long _lastSentTimestampTicks;
+
+    // Encoder VP8 nativo direto (BGRA32 -> I420 -> VP8 sem JPEG intermediário)
+    private RealtimeVp8ScreenEncoder? _vp8Encoder;
+    private Guid _lastVp8SessionId;
+    private int _lastVp8Width;
+    private int _lastVp8Height;
+    private int _lastVp8MonitorIndex = -1;
+    private ulong _lastVp8BgraHash;
+    private long _lastVp8SentTimestampTicks;
 
     // Cache leve de monitores para evitar EnumDisplayMonitors 30x/segundo
     private List<MonitorBounds>? _cachedMonitors;
@@ -224,6 +246,203 @@ public sealed class WindowsScreenCapture : IDisposable
             _lastJpegLength = 0;
             _lastFrameHash = 0;
             _lastSentTimestampTicks = 0;
+
+            _lastVp8SessionId = Guid.Empty;
+            _lastVp8Width = 0;
+            _lastVp8Height = 0;
+            _lastVp8MonitorIndex = -1;
+            _lastVp8BgraHash = 0;
+            _lastVp8SentTimestampTicks = 0;
+        }
+    }
+
+    public Vp8ScreenCaptureResult CaptureVp8Frame(
+        Guid sessionId,
+        RemoteStreamSettingsDto settings,
+        bool forceKeyFrame)
+    {
+        var monitors = GetMonitorBoundsCached();
+        if (monitors.Count == 0)
+        {
+            return new Vp8ScreenCaptureResult(
+                Success: false,
+                Vp8Payload: null,
+                Width: 0,
+                Height: 0,
+                MonitorIndex: settings.MonitorIndex,
+                ErrorMessage: "Nenhum monitor interativo disponível para captura (possível Session 0 ou desktop inacessível).");
+        }
+
+        var selectedMonitor = settings.MonitorIndex >= 0 && settings.MonitorIndex < monitors.Count
+            ? monitors[settings.MonitorIndex]
+            : monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors[0];
+
+        var quality = Math.Clamp(settings.Quality, 30, 95);
+        var scalePercent = Math.Clamp(settings.ScalePercent, 30, 100);
+        var targetFps = Math.Clamp(settings.MaxFps, 1, 30);
+
+        lock (_captureLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            try
+            {
+                EnsureRawBuffersLocked(selectedMonitor.Width, selectedMonitor.Height);
+
+                _rawGraphics!.CopyFromScreen(
+                    selectedMonitor.Left,
+                    selectedMonitor.Top,
+                    0,
+                    0,
+                    new Size(selectedMonitor.Width, selectedMonitor.Height),
+                    CopyPixelOperation.SourceCopy);
+
+                var desiredWidth = scalePercent < 100
+                    ? (int)Math.Round(selectedMonitor.Width * (scalePercent / 100.0))
+                    : selectedMonitor.Width;
+                var desiredHeight = scalePercent < 100
+                    ? (int)Math.Round(selectedMonitor.Height * (scalePercent / 100.0))
+                    : selectedMonitor.Height;
+
+                var targetWidth = Math.Max(16, desiredWidth & ~1);
+                var targetHeight = Math.Max(16, desiredHeight & ~1);
+
+                var targetBitmap = _rawBitmap!;
+                if (targetWidth != selectedMonitor.Width || targetHeight != selectedMonitor.Height)
+                {
+                    EnsureScaledBuffersLocked(targetWidth, targetHeight);
+
+                    var desiredInterpolation = quality >= 75
+                        ? InterpolationMode.Bilinear
+                        : InterpolationMode.Low;
+                    if (_scaledGraphics!.InterpolationMode != desiredInterpolation)
+                    {
+                        _scaledGraphics.InterpolationMode = desiredInterpolation;
+                    }
+
+                    _scaledGraphics.DrawImage(_rawBitmap!, 0, 0, targetWidth, targetHeight);
+                    targetBitmap = _scaledBitmap!;
+                }
+
+                var lockRect = new Rectangle(0, 0, targetWidth, targetHeight);
+                var bmpData = targetBitmap.LockBits(lockRect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    var bgraHash = ComputeFastBgraHash(
+                        bmpData.Scan0,
+                        bmpData.Stride,
+                        targetWidth,
+                        targetHeight,
+                        selectedMonitor.Index);
+
+                    var nowTicks = Stopwatch.GetTimestamp();
+                    var elapsedSinceLastSend = _lastVp8SentTimestampTicks == 0
+                        ? double.MaxValue
+                        : (nowTicks - _lastVp8SentTimestampTicks) / (double)Stopwatch.Frequency;
+
+                    var effectiveForceKeyFrame =
+                        forceKeyFrame ||
+                        sessionId != _lastVp8SessionId ||
+                        (_lastVp8MonitorIndex >= 0 && selectedMonitor.Index != _lastVp8MonitorIndex);
+
+                    if (!effectiveForceKeyFrame &&
+                        sessionId == _lastVp8SessionId &&
+                        targetWidth == _lastVp8Width &&
+                        targetHeight == _lastVp8Height &&
+                        selectedMonitor.Index == _lastVp8MonitorIndex &&
+                        bgraHash == _lastVp8BgraHash &&
+                        elapsedSinceLastSend < Vp8KeepAliveIntervalSeconds)
+                    {
+                        return new Vp8ScreenCaptureResult(
+                            Success: true,
+                            Vp8Payload: null,
+                            Width: targetWidth,
+                            Height: targetHeight,
+                            MonitorIndex: selectedMonitor.Index,
+                            IsKeyFrame: false,
+                            ErrorMessage: null,
+                            SkippedUnchanged: true);
+                    }
+
+                    var baseKbps = ((long)targetWidth * targetHeight * targetFps) / 450.0;
+                    var targetKbps = Math.Clamp((int)Math.Round(baseKbps * (quality / 70.0)), 800, 5000);
+
+                    _vp8Encoder ??= new RealtimeVp8ScreenEncoder();
+                    var vp8Payload = _vp8Encoder.EncodeBgra(
+                        bmpData.Scan0,
+                        bmpData.Stride,
+                        targetWidth,
+                        targetHeight,
+                        targetKbps,
+                        effectiveForceKeyFrame,
+                        out var isKeyFrame);
+
+                    if (vp8Payload.Length == 0)
+                    {
+                        return new Vp8ScreenCaptureResult(
+                            Success: false,
+                            Vp8Payload: null,
+                            Width: targetWidth,
+                            Height: targetHeight,
+                            MonitorIndex: selectedMonitor.Index,
+                            ErrorMessage: "Encoder VP8 retornou frame vazio.");
+                    }
+
+                    _lastVp8SessionId = sessionId;
+                    _lastVp8Width = targetWidth;
+                    _lastVp8Height = targetHeight;
+                    _lastVp8MonitorIndex = selectedMonitor.Index;
+                    _lastVp8BgraHash = bgraHash;
+                    _lastVp8SentTimestampTicks = nowTicks;
+
+                    return new Vp8ScreenCaptureResult(
+                        Success: true,
+                        Vp8Payload: vp8Payload,
+                        Width: targetWidth,
+                        Height: targetHeight,
+                        MonitorIndex: selectedMonitor.Index,
+                        IsKeyFrame: isKeyFrame,
+                        ErrorMessage: null,
+                        SkippedUnchanged: false);
+                }
+                finally
+                {
+                    targetBitmap.UnlockBits(bmpData);
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                ResetBuffersLocked();
+                return new Vp8ScreenCaptureResult(
+                    Success: false,
+                    Vp8Payload: null,
+                    Width: 0,
+                    Height: 0,
+                    MonitorIndex: selectedMonitor.Index,
+                    ErrorMessage: $"Captura bloqueada pelo Windows (tela bloqueada, UAC ou desktop seguro): {ex.Message} (0x{ex.NativeErrorCode:X}).");
+            }
+            catch (ExternalException ex)
+            {
+                ResetBuffersLocked();
+                return new Vp8ScreenCaptureResult(
+                    Success: false,
+                    Vp8Payload: null,
+                    Width: 0,
+                    Height: 0,
+                    MonitorIndex: selectedMonitor.Index,
+                    ErrorMessage: $"Falha GDI+ ao capturar tela para VP8: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                ResetBuffersLocked();
+                return new Vp8ScreenCaptureResult(
+                    Success: false,
+                    Vp8Payload: null,
+                    Width: 0,
+                    Height: 0,
+                    MonitorIndex: selectedMonitor.Index,
+                    ErrorMessage: $"Erro inesperado na captura/codificação VP8: {ex.Message}");
+            }
         }
     }
 
@@ -387,6 +606,9 @@ public sealed class WindowsScreenCapture : IDisposable
             _disposed = true;
             ResetBuffersLocked();
 
+            _vp8Encoder?.Dispose();
+            _vp8Encoder = null;
+
             _jpegStream?.Dispose();
             _jpegStream = null;
 
@@ -406,7 +628,7 @@ public sealed class WindowsScreenCapture : IDisposable
         _rawGraphics?.Dispose();
         _rawBitmap?.Dispose();
 
-        _rawBitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        _rawBitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         _rawGraphics = Graphics.FromImage(_rawBitmap);
         _rawGraphics.CompositingMode = CompositingMode.SourceCopy;
         _rawGraphics.CompositingQuality = CompositingQuality.HighSpeed;
@@ -426,7 +648,7 @@ public sealed class WindowsScreenCapture : IDisposable
         _scaledGraphics?.Dispose();
         _scaledBitmap?.Dispose();
 
-        _scaledBitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        _scaledBitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         _scaledGraphics = Graphics.FromImage(_scaledBitmap);
         _scaledGraphics.CompositingMode = CompositingMode.SourceCopy;
         _scaledGraphics.CompositingQuality = CompositingQuality.HighSpeed;
@@ -466,6 +688,53 @@ public sealed class WindowsScreenCapture : IDisposable
         _scaledBitmap = null;
         _scaledWidth = 0;
         _scaledHeight = 0;
+
+        _vp8Encoder?.Dispose();
+        _vp8Encoder = null;
+    }
+
+    /// <summary>
+    /// Hash FNV-1a 64-bit ultra-rápido por amostragem de linhas BGRA32 diretamente do LockBits.
+    /// Compatível com stride positivo, com padding ou negativo.
+    /// </summary>
+    private static unsafe ulong ComputeFastBgraHash(
+        nint scan0,
+        int stride,
+        int width,
+        int height,
+        int monitorIndex)
+    {
+        const ulong offsetBasis = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+
+        var hash = offsetBasis;
+        hash = (hash ^ (ulong)monitorIndex) * prime;
+        hash = (hash ^ (ulong)width) * prime;
+        hash = (hash ^ (ulong)height) * prime;
+
+        if (scan0 == nint.Zero || width <= 0 || height <= 0)
+        {
+            return hash;
+        }
+
+        var rowStep = Math.Max(1, height / 64);
+        var colStep = Math.Max(1, width / 32);
+        var basePtr = (byte*)scan0;
+
+        for (var y = 0; y < height; y += rowStep)
+        {
+            var rowPtr = basePtr + (long)y * stride;
+            for (var x = 0; x < width; x += colStep)
+            {
+                var pixel = *(uint*)(rowPtr + x * 4) & 0x00FFFFFFu;
+                hash = (hash ^ pixel) * prime;
+            }
+        }
+
+        var lastRowPtr = basePtr + (long)(height - 1) * stride;
+        var lastPixel = *(uint*)(lastRowPtr + (width - 1) * 4) & 0x00FFFFFFu;
+        hash = (hash ^ lastPixel) * prime;
+        return hash;
     }
 
     /// <summary>
