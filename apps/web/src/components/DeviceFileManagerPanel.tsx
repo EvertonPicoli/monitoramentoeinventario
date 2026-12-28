@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowUp,
+  ClipboardPaste,
+  Copy,
   Download,
   File,
   Folder,
   FolderPlus,
   Loader2,
   RefreshCw,
+  Scissors,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -87,6 +90,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [drives, setDrives] = useState<string[]>(['C:\\']);
+  const [clipboard, setClipboard] = useState<{ mode: 'copy' | 'cut'; entry: FileEntry } | null>(null);
   const [transferProgress, setTransferProgress] = useState<{ label: string; percent: number } | null>(null);
 
   const loadDirectory = useCallback(
@@ -196,6 +200,30 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
       await loadDirectory(currentPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao excluir item.');
+      setLoading(false);
+    }
+  };
+
+  const handlePaste = async () => {
+    if (!clipboard) return;
+    const { mode, entry } = clipboard;
+    const safeSrc = escapePsSingleQuoted(entry.fullName);
+    const safeDst = escapePsSingleQuoted(currentPath);
+    setLoading(true);
+    setError(null);
+    try {
+      const cmd =
+        mode === 'copy'
+          ? `Copy-Item -LiteralPath '${safeSrc}' -Destination '${safeDst}' -Recurse -Force -ErrorAction Stop; 'OK'`
+          : `Move-Item -LiteralPath '${safeSrc}' -Destination '${safeDst}' -Force -ErrorAction Stop; 'OK'`;
+      await runPowerShellAndWait(deviceId, cmd, 60_000);
+      setStatusMsg(
+        `"${entry.name}" ${mode === 'copy' ? 'copiado' : 'movido'} para ${currentPath}.`
+      );
+      if (mode === 'cut') setClipboard(null);
+      await loadDirectory(currentPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao colar item.');
       setLoading(false);
     }
   };
@@ -332,6 +360,18 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
               {drive}
             </button>
           ))}
+          {clipboard && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handlePaste()}
+              className="iw-btn-secondary border-brand-400 py-1 text-xs text-brand-700 dark:border-brand-600 dark:text-brand-300"
+              title={`${clipboard.mode === 'copy' ? 'Copiar' : 'Mover'} "${clipboard.entry.name}" para ${currentPath}`}
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              Colar ({clipboard.entry.name})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCreatingFolder((v) => !v)}
@@ -489,6 +529,28 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
                   </td>
                   <td className="px-4 py-2 text-right">
                     <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClipboard({ mode: 'copy', entry });
+                          setStatusMsg(`"${entry.name}" pronto para copiar. Navegue até a pasta destino e clique em Colar.`);
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-brand-600 dark:hover:bg-slate-800"
+                        title="Copiar"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClipboard({ mode: 'cut', entry });
+                          setStatusMsg(`"${entry.name}" pronto para mover. Navegue até a pasta destino e clique em Colar.`);
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/40"
+                        title="Recortar"
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                      </button>
                       {!entry.isDirectory && (
                         <button
                           type="button"
