@@ -230,7 +230,7 @@ export function AppLayout() {
     .join('');
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-slate-900 text-slate-200 dark:bg-slate-950">
+    <div className="flex h-full flex-col bg-[#182433] text-[#c3cdd9] dark:bg-[#151f2c]">
       {/* Brand */}
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800 px-4">
         <div className="flex items-center gap-2.5 overflow-hidden">
@@ -359,7 +359,7 @@ export function AppLayout() {
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          'hidden shrink-0 border-r border-slate-800 transition-all duration-200 lg:block',
+          'hidden shrink-0 border-r border-[#243044] bg-[#182433] transition-all duration-200 lg:block dark:bg-[#151f2c]',
           collapsed ? 'w-[72px]' : 'w-64'
         )}
       >
@@ -377,7 +377,7 @@ export function AppLayout() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 lg:px-6">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#dce1e7] bg-white px-4 shadow-[0_1px_2px_rgba(24,36,51,0.03)] dark:border-[#243044] dark:bg-[#1b2434] lg:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <button
               type="button"
@@ -395,7 +395,7 @@ export function AppLayout() {
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder="Pesquisar equipamento, IP, serial ou patrimônio..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100 dark:focus:bg-slate-900"
+                className="w-full rounded border border-[#dce1e7] bg-[#f6f8fb] py-1.5 pl-9 pr-3 text-sm text-[#182433] placeholder:text-[#86919e] focus:border-[#0054a6] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0054a6]/15 dark:border-[#243044] dark:bg-[#151f2c] dark:text-[#eef1f4] dark:focus:bg-[#151f2c]"
               />
             </form>
           </div>
@@ -426,7 +426,7 @@ export function AppLayout() {
                   aria-label="Filtrar por empresa"
                   value={selectedCompanyId}
                   onChange={(e) => setSelectedCompanyId(e.target.value)}
-                  className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="max-w-[200px] rounded border border-[#dce1e7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#182433] focus:border-[#0054a6] focus:outline-none dark:border-[#243044] dark:bg-[#151f2c] dark:text-[#eef1f4]"
                 >
                   <option value="">Todas as empresas</option>
                   {companies.map((c) => (
@@ -470,7 +470,7 @@ export function AppLayout() {
               <button
                 type="button"
                 onClick={() => setUserMenuOpen((v) => !v)}
-                className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white py-1 pl-1.5 pr-2.5 text-left hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                className="flex items-center gap-2 rounded border border-[#dce1e7] bg-white py-1 pl-1.5 pr-2.5 text-left hover:bg-[#f6f8fb] dark:border-[#243044] dark:bg-[#151f2c] dark:hover:bg-[#243044]"
               >
                 <span className="flex h-7 w-7 items-center justify-center rounded-md bg-brand-600 text-xs font-semibold text-white">
                   {initials}
@@ -492,7 +492,7 @@ export function AppLayout() {
               {userMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
-                  <div className="absolute right-0 z-50 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <div className="absolute right-0 z-50 mt-2 w-60 rounded-md border border-[#dce1e7] bg-white p-2 shadow-lg dark:border-[#243044] dark:bg-[#1b2434]">
                     <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {user?.fullName}
@@ -534,7 +534,7 @@ export function AppLayout() {
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 p-4 lg:p-6">
+        <main className="flex-1 bg-[#f6f8fb] p-4 dark:bg-[#151f2c] lg:p-6">
           <motion.div
             key={location.pathname}
             initial={{ opacity: 0.94, y: 5 }}
