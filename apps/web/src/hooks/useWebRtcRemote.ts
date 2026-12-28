@@ -82,26 +82,53 @@ export function useWebRtcRemote({
     }
 
     let cancelled = false;
+    const pendingCandidates: RTCIceCandidateInit[] = [];
+    let remoteDescSet = false;
     setState('connecting');
 
     const handleSignal = async (signal: WebRtcSignalDto) => {
       if (cancelled || !signal || signal.sessionId !== sessionId) return;
       const pc = pcRef.current;
-      if (!pc) return;
       console.info('[WebRTC] received signal:', signal.type, signal.candidate ?? '');
 
-      try {
-        if (signal.type === 'answer' && signal.sdp) {
-          await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
-        } else if (signal.type === 'candidate' && signal.candidate) {
-          await pc.addIceCandidate({
-            candidate: signal.candidate,
-            sdpMid: signal.sdpMid ?? undefined,
-            sdpMLineIndex: signal.sdpMLineIndex ?? undefined,
-          });
+      if (signal.type === 'candidate' && signal.candidate) {
+        const cleanMid = signal.sdpMid && signal.sdpMid.length > 0 ? signal.sdpMid : undefined;
+        const cleanMLineIndex =
+          signal.sdpMLineIndex ?? (cleanMid === undefined ? 0 : undefined);
+        const candidateInit: RTCIceCandidateInit = {
+          candidate: signal.candidate,
+          sdpMid: cleanMid,
+          sdpMLineIndex: cleanMLineIndex,
+        };
+        if (!pc || !remoteDescSet) {
+          pendingCandidates.push(candidateInit);
+          return;
         }
-      } catch {
-        // se falhar sinalização, mantém fallback SignalR ativo
+        try {
+          await pc.addIceCandidate(candidateInit);
+        } catch {
+          // ignora candidato tardio/inválido
+        }
+        return;
+      }
+
+      if (signal.type === 'answer' && signal.sdp && pc) {
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
+          if (cancelled) return;
+          remoteDescSet = true;
+          const buffered = pendingCandidates.splice(0);
+          for (const c of buffered) {
+            if (cancelled) break;
+            try {
+              await pc.addIceCandidate(c);
+            } catch {
+              // ignora candidato individual incompatível
+            }
+          }
+        } catch {
+          // se falhar sinalização, mantém fallback SignalR ativo
+        }
       }
     };
 

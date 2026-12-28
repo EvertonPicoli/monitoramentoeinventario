@@ -38,6 +38,8 @@ public sealed class RemoteAccessClientService : BackgroundService
     private HubConnection? _connection;
     private AgentIdentity? _activeIdentity;
     private WebRtcPeerManager? _webRtcManager;
+    private WebRtcIceServerDto[]? _cachedIceServers;
+    private long _cachedIceServersTicks;
 
     public RemoteAccessClientService(
         ICredentialStore credentialStore,
@@ -362,19 +364,43 @@ public sealed class RemoteAccessClientService : BackgroundService
                 }, serviceStoppingToken);
             });
 
-        connection.On<WebRtcSignalDto>("ReceiveWebRtcSignal", async signal =>
+        connection.On<WebRtcSignalDto>("ReceiveWebRtcSignal", signal =>
         {
-            if (_webRtcManager is null) return;
-            WebRtcIceServerDto[]? iceServers = null;
-            try
+            if (_webRtcManager is null || signal is null) return;
+            _ = Task.Run(async () =>
             {
-                iceServers = await connection.InvokeAsync<WebRtcIceServerDto[]>("GetIceServers", serviceStoppingToken);
-            }
-            catch
-            {
-                // usa STUN público padrão no WebRtcPeerManager
-            }
-            await _webRtcManager.HandleSignalAsync(signal, iceServers);
+                try
+                {
+                    WebRtcIceServerDto[]? iceServers = null;
+                    if (string.Equals(signal.Type, "offer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var now = Stopwatch.GetTimestamp();
+                        var prev = Volatile.Read(ref _cachedIceServersTicks);
+                        if (_cachedIceServers is { Length: > 0 } && prev != 0 && (now - prev) / (double)Stopwatch.Frequency < 300.0)
+                        {
+                            iceServers = _cachedIceServers;
+                        }
+                        else
+                        {
+                            try
+                            {
+                                iceServers = await connection.InvokeAsync<WebRtcIceServerDto[]>("GetIceServers", serviceStoppingToken);
+                                _cachedIceServers = iceServers;
+                                Volatile.Write(ref _cachedIceServersTicks, now);
+                            }
+                            catch
+                            {
+                                // usa STUN público padrão no WebRtcPeerManager
+                            }
+                        }
+                    }
+                    await _webRtcManager.HandleSignalAsync(signal, iceServers);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Erro ao processar sinal WebRTC em background.");
+                }
+            }, serviceStoppingToken);
         });
     }
 
