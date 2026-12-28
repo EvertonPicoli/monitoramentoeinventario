@@ -96,7 +96,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
       setStatusMsg(null);
       try {
         const safe = escapePsSingleQuoted(targetPath);
-        const script = `Get-ChildItem -LiteralPath '${safe}' -Force -ErrorAction Stop | Select-Object @{N='name';E={$_.Name}}, @{N='fullName';E={$_.FullName}}, @{N='isDirectory';E={[bool]$_.PSIsContainer}}, @{N='size';E={if($_.PSIsContainer){0}else{[int64]$_.Length}}}, @{N='lastWriteTime';E={$_.LastWriteTime.ToString('dd/MM/yyyy HH:mm')}} | ConvertTo-Json -Compress`;
+        const script = `Get-ChildItem -LiteralPath '${safe}' -ErrorAction Stop | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object @{N='name';E={$_.Name}}, @{N='fullName';E={$_.FullName}}, @{N='isDirectory';E={[bool]$_.PSIsContainer}}, @{N='size';E={if($_.PSIsContainer){0}else{[int64]$_.Length}}}, @{N='lastWriteTime';E={$_.LastWriteTime.ToString('dd/MM/yyyy HH:mm')}} | ConvertTo-Json -Compress`;
         const result = await runPowerShellAndWait(deviceId, script);
         if (result.stdErr && !result.stdOut) {
           throw new Error(result.stdErr);
