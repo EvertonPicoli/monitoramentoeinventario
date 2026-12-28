@@ -82,7 +82,9 @@ public sealed class DevicesController(
 
         var totalCount = await query.CountAsync(ct);
         var items = await query
-            .OrderByDescending(d => d.LastSeenAtUtc)
+            .OrderBy(d => d.DisplayName != null && d.DisplayName != "" ? d.DisplayName : d.Hostname)
+            .ThenBy(d => d.Hostname)
+            .ThenBy(d => d.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(d => new
