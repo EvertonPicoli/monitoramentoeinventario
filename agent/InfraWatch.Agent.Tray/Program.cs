@@ -30,17 +30,23 @@ internal static class Program
         {
             if (args.Any(a => string.Equals(a, "--open-chat", StringComparison.OrdinalIgnoreCase)))
             {
+                string? reqName = null;
+                string? reqContact = null;
+                string? reqDesc = null;
+                ApplicationConfiguration.Initialize();
                 if (!args.Any(a => string.Equals(a, "--confirmed", StringComparison.OrdinalIgnoreCase)))
                 {
-                    ApplicationConfiguration.Initialize();
                     using var requestForm = new SupportRequestForm();
                     if (requestForm.ShowDialog() != DialogResult.OK)
                     {
                         return 0;
                     }
+                    reqName = requestForm.RequesterName;
+                    reqContact = requestForm.ContactInfo;
+                    reqDesc = requestForm.ProblemDescription;
                 }
 
-                return RunSupportChatWindow();
+                return RunSupportChatWindow(reqName, reqContact, reqDesc);
             }
 
             var helperExitCode = TryHandleElevatedHelperArgs(args);
@@ -89,9 +95,11 @@ internal static class Program
                 requestForm.ProblemDescription);
             chatForm.FormClosed += (_, _) => _activeSupportChatForm = null;
             _activeSupportChatForm = chatForm;
+            chatForm.TopMost = true;
             chatForm.Show();
             chatForm.BringToFront();
             chatForm.Activate();
+            chatForm.TopMost = false;
         }
         catch (Exception ex)
         {
@@ -103,7 +111,7 @@ internal static class Program
         }
     }
 
-    private static int RunSupportChatWindow()
+    private static int RunSupportChatWindow(string? requesterName = null, string? contactInfo = null, string? problemDescription = null)
     {
         using var chatMutex = new Mutex(initiallyOwned: true, SupportChatMutexName, out var createdNew);
         if (!createdNew)
@@ -118,8 +126,7 @@ internal static class Program
             return 0;
         }
 
-        ApplicationConfiguration.Initialize();
-        Application.Run(new SupportChatForm());
+        Application.Run(new SupportChatForm(requesterName, contactInfo, problemDescription));
         return 0;
     }
 

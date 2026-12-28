@@ -32,7 +32,6 @@ public sealed class SupportChatForm : Form
     private readonly string? _requesterName;
     private readonly string? _contactInfo;
     private readonly string? _problemDescription;
-    private bool _initialMessageSent;
 
     public SupportChatForm(
         string? requesterName = null,
@@ -284,13 +283,17 @@ public sealed class SupportChatForm : Form
             var subject = !string.IsNullOrWhiteSpace(_problemDescription)
                 ? (_problemDescription.Length > 80 ? _problemDescription[..80] + "..." : _problemDescription)
                 : "Atendimento via Área de Trabalho";
+            var initialBody = !string.IsNullOrWhiteSpace(_problemDescription)
+                ? $"Solicitação de Atendimento\r\nNome: {effectiveName}\r\nContato: {_contactInfo ?? "Não informado"}\r\nDescrição: {_problemDescription}"
+                : null;
 
             var request = new OpenSupportTicketRequest
             {
                 RequesterName = effectiveName,
                 Subject = subject,
+                InitialMessage = initialBody,
                 Priority = SupportTicketPriority.Normal,
-                ForceNew = forceNew
+                ForceNew = forceNew || !string.IsNullOrWhiteSpace(initialBody)
             };
 
             var response = await _pipeClient.OpenTicketAsync(request);
@@ -313,28 +316,6 @@ public sealed class SupportChatForm : Form
             }
 
             ApplyTicketDetail(response.Detail, playSoundOnNewTechMessage: false);
-
-            if (!_initialMessageSent && _currentTicketId.HasValue && !string.IsNullOrWhiteSpace(_problemDescription))
-            {
-                _initialMessageSent = true;
-                var initialBody =
-                    $"Solicitação de Atendimento\r\n" +
-                    $"Nome: {effectiveName}\r\n" +
-                    $"Contato: {_contactInfo ?? "Não informado"}\r\n" +
-                    $"Descrição: {_problemDescription}";
-                var sendRes = await _pipeClient.SendMessageAsync(
-                    _currentTicketId.Value,
-                    new SendTicketMessageRequest
-                    {
-                        Body = initialBody,
-                        SenderName = effectiveName
-                    });
-                if (sendRes.Success && sendRes.Detail is not null)
-                {
-                    ApplyTicketDetail(sendRes.Detail, playSoundOnNewTechMessage: false);
-                }
-            }
-
             _initialLoadCompleted = true;
             SetFooterStatus("Conectado • Atualização automática a cada 2,5 segundos", isError: false);
             _pollTimer.Start();
@@ -405,7 +386,7 @@ public sealed class SupportChatForm : Form
                 new SendTicketMessageRequest
                 {
                     Body = body,
-                    SenderName = Environment.UserName
+                    SenderName = _requesterName ?? Environment.UserName
                 });
 
             if (!response.Success)
