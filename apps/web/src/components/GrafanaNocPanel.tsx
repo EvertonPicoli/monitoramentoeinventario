@@ -1,8 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import type * as echarts from 'echarts';
+import { api } from '@/lib/api';
 import { EChart } from '@/components/ui/EChart';
 import { formatPercent, formatRelativeTime, formatTemp } from '@/lib/format';
-import type { DeviceSummary } from '@/types/api';
+import type { DeviceSummary, SensorNode, TelemetryPoint, TimeRangePreset } from '@/types/api';
 
 interface GrafanaNocPanelProps {
   companyName: string;
@@ -48,6 +50,8 @@ function metricColor(v: number, warn = 70, crit = 88): string {
 }
 
 export function GrafanaNocPanel({ companyName, devices, onOpenDevice }: GrafanaNocPanelProps) {
+  const [period, setPeriod] = useState<TimeRangePreset>('1h');
+
   const stats = useMemo(() => {
     const total = devices.length;
     const online = devices.filter((d) => d.status === 'Online').length;
@@ -209,9 +213,27 @@ export function GrafanaNocPanel({ companyName, devices, onOpenDevice }: GrafanaN
             NOC / Grafana — {companyName}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-[#8e9297]">
-          Atualização automática: 15s • {stats.total} equipamento(s)
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded border border-[#2c3235] bg-[#141619] p-0.5">
+            {(['15m', '1h', '6h', '24h', '7d'] as TimeRangePreset[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPeriod(p)}
+                className={
+                  period === p
+                    ? 'rounded bg-[#3274d9] px-2 py-0.5 font-mono text-[10px] font-bold text-white'
+                    : 'rounded px-2 py-0.5 font-mono text-[10px] text-[#8e9297] hover:text-white'
+                }
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+          <span className="font-mono text-[11px] text-[#8e9297]">
+            Atualização automática: 15s • {stats.total} equipamento(s)
+          </span>
+        </div>
       </div>
 
       {/* Linha 1: KPIs estilo Grafana */}
@@ -423,6 +445,7 @@ export function GrafanaNocPanel({ companyName, devices, onOpenDevice }: GrafanaN
             <DeviceGrafanaCard
               key={device.id}
               device={device}
+              period={period}
               onOpenDevice={onOpenDevice}
             />
           ))}
@@ -434,10 +457,17 @@ export function GrafanaNocPanel({ companyName, devices, onOpenDevice }: GrafanaN
 
 interface DeviceGrafanaCardProps {
   device: DeviceSummary;
+  period: TimeRangePreset;
   onOpenDevice: (deviceId: string) => void;
 }
 
-function DeviceGrafanaCard({ device, onOpenDevice }: DeviceGrafanaCardProps) {
+function formatAxisTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardProps) {
   const name = displayName(device);
   const cpu = getCpu(device);
   const ram = getRam(device);
@@ -456,6 +486,85 @@ function DeviceGrafanaCard({ device, onOpenDevice }: DeviceGrafanaCardProps) {
       : device.status === 'Critical'
         ? '#f2495c'
         : '#8e9297';
+
+  const sensorsQuery = useQuery({
+    queryKey: ['noc-device-sensors', device.id],
+    queryFn: async () => {
+      const res = await api.get<SensorNode[] | { items: SensorNode[] }>(`/api/v1/devices/${device.id}/sensors`);
+      return Array.isArray(res) ? res : res?.items ?? [];
+    },
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
+
+  const sensors = sensorsQuery.data ?? [];
+
+  const pickSensor = (predicate: (s: SensorNode) => boolean): SensorNode | undefined => {
+    const candidates = sensors.filter(predicate);
+    if (candidates.length === 0) return undefined;
+    return [...candidates].sort((a, b) => {
+      const aLive = a.lastAvailabilityState === 'Available' && a.lastNumericValue != null ? 1 : 0;
+      const bLive = b.lastAvailabilityState === 'Available' && b.lastNumericValue != null ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      const aTime = a.lastCollectedAtUtc ? Date.parse(a.lastCollectedAtUtc) : 0;
+      const bTime = b.lastCollectedAtUtc ? Date.parse(b.lastCollectedAtUtc) : 0;
+      return bTime - aTime;
+    })[0];
+  };
+
+  const cpuSensor = useMemo(
+    () =>
+      pickSensor((s) => s.category === 'Cpu' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      pickSensor((s) => s.category === 'Cpu'),
+    [sensors]
+  );
+
+  const memorySensor = useMemo(
+    () =>
+      pickSensor((s) => s.category === 'Memory' && (s.sensorType === 'Load' || s.sensorType === 'Percentage')) ||
+      pickSensor((s) => s.category === 'Memory'),
+    [sensors]
+  );
+
+  const tempSensor = useMemo(
+    () =>
+      pickSensor((s) => (s.sensorType === 'Temperature' || s.category === 'Thermal') && s.lastNumericValue != null) ||
+      pickSensor((s) => s.sensorType === 'Temperature' || s.category === 'Thermal'),
+    [sensors]
+  );
+
+  const cpuSeriesQuery = useQuery({
+    queryKey: ['noc-ts', device.id, 'cpu', cpuSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${device.id}/timeseries`, {
+        sensorId: cpuSensor?.id,
+        period,
+      }),
+    enabled: Boolean(cpuSensor?.id),
+    refetchInterval: 15_000,
+  });
+
+  const memSeriesQuery = useQuery({
+    queryKey: ['noc-ts', device.id, 'mem', memorySensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${device.id}/timeseries`, {
+        sensorId: memorySensor?.id,
+        period,
+      }),
+    enabled: Boolean(memorySensor?.id),
+    refetchInterval: 15_000,
+  });
+
+  const tempSeriesQuery = useQuery({
+    queryKey: ['noc-ts', device.id, 'temp', tempSensor?.id, period],
+    queryFn: () =>
+      api.get<TelemetryPoint[]>(`/api/v1/devices/${device.id}/timeseries`, {
+        sensorId: tempSensor?.id,
+        period,
+      }),
+    enabled: Boolean(tempSensor?.id),
+    refetchInterval: 15_000,
+  });
 
   const memoryDonutOption = useMemo<echarts.EChartsOption>(() => {
     const used = Number(ram.toFixed(1));
@@ -530,54 +639,91 @@ function DeviceGrafanaCard({ device, onOpenDevice }: DeviceGrafanaCardProps) {
     };
   }, [cpu]);
 
-  const barsOption = useMemo<echarts.EChartsOption>(() => {
-    const tempPct = Math.max(0, Math.min(100, temp));
+  const historyOption = useMemo<echarts.EChartsOption>(() => {
+    const cpuPts = cpuSeriesQuery.data ?? [];
+    const memPts = memSeriesQuery.data ?? [];
+    const tempPts = tempSeriesQuery.data ?? [];
+
+    const basePts = cpuPts.length >= memPts.length
+      ? (cpuPts.length >= tempPts.length ? cpuPts : tempPts)
+      : (memPts.length >= tempPts.length ? memPts : tempPts);
+
+    const labels = basePts.map((p) => formatAxisTime(p.timestampUtc));
+
+    const toVal = (p: TelemetryPoint | undefined) => {
+      const v = p?.value;
+      return v != null ? Number(v.toFixed(1)) : null;
+    };
+
+    const cpuData = cpuPts.map(toVal);
+    const memData = memPts.map(toVal);
+    const tempData = tempPts.map(toVal);
+
     return {
       backgroundColor: 'transparent',
-      grid: { left: 42, right: 38, top: 8, bottom: 8 },
+      grid: { left: 34, right: 10, top: 10, bottom: 32 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#181b1f',
+        borderColor: '#2c3235',
+        textStyle: { color: '#d8d9da', fontSize: 10 },
+      },
+      legend: {
+        bottom: 0,
+        itemWidth: 10,
+        itemHeight: 3,
+        textStyle: { color: '#8e9297', fontSize: 9 },
+      },
       xAxis: {
-        type: 'value',
-        max: 100,
-        show: false,
+        type: 'category',
+        boundaryGap: false,
+        data: labels,
+        axisLine: { lineStyle: { color: '#2c3235' } },
+        axisLabel: { color: '#8e9297', fontSize: 9 },
       },
       yAxis: {
-        type: 'category',
-        data: ['Saúde', 'Disco', 'Temp', 'RAM', 'CPU'],
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: { color: '#8e9297', fontSize: 10 },
+        type: 'value',
+        min: 0,
+        max: 100,
+        splitLine: { lineStyle: { color: '#22262a' } },
+        axisLabel: { color: '#8e9297', fontSize: 9 },
       },
       series: [
         {
-          type: 'bar',
-          barWidth: 10,
-          showBackground: true,
-          backgroundStyle: { color: '#22262a', borderRadius: 3 },
-          label: {
-            show: true,
-            position: 'right',
-            color: '#d8d9da',
-            fontSize: 10,
-            fontFamily: 'monospace',
-            formatter: (params: { dataIndex: number }) => {
-              if (params.dataIndex === 0) return `${health}%`;
-              if (params.dataIndex === 1) return formatPercent(disk);
-              if (params.dataIndex === 2) return temp > 0 ? formatTemp(temp) : '—';
-              if (params.dataIndex === 3) return formatPercent(ram);
-              return formatPercent(cpu);
-            },
-          },
-          data: [
-            { value: health, itemStyle: { color: health >= 80 ? '#73bf69' : health >= 50 ? '#ff9830' : '#f2495c', borderRadius: 3 } },
-            { value: disk, itemStyle: { color: metricColor(disk, 75, 90), borderRadius: 3 } },
-            { value: tempPct, itemStyle: { color: temp > 0 ? metricColor(temp, 65, 80) : '#3c434a', borderRadius: 3 } },
-            { value: ram, itemStyle: { color: metricColor(ram, 75, 90), borderRadius: 3 } },
-            { value: cpu, itemStyle: { color: metricColor(cpu, 70, 88), borderRadius: 3 } },
-          ],
+          name: 'CPU %',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: '#5794f2' },
+          areaStyle: { color: 'rgba(87,148,242,0.16)' },
+          data: cpuData,
+        },
+        {
+          name: 'RAM %',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: '#b877d9' },
+          areaStyle: { color: 'rgba(184,119,217,0.14)' },
+          data: memData,
+        },
+        {
+          name: 'Temp °C',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: '#ff9830' },
+          areaStyle: { color: 'rgba(255,152,48,0.12)' },
+          data: tempData,
         },
       ],
     };
-  }, [cpu, ram, disk, temp, health]);
+  }, [cpuSeriesQuery.data, memSeriesQuery.data, tempSeriesQuery.data]);
+
+  const hasHistory =
+    (cpuSeriesQuery.data?.length ?? 0) > 0 ||
+    (memSeriesQuery.data?.length ?? 0) > 0 ||
+    (tempSeriesQuery.data?.length ?? 0) > 0;
 
   return (
     <div className="rounded-lg border border-[#22262a] bg-[#141619] p-3 transition hover:border-[#3c434a]">
@@ -642,12 +788,21 @@ function DeviceGrafanaCard({ device, onOpenDevice }: DeviceGrafanaCardProps) {
           <EChart option={memoryDonutOption} height={105} />
         </div>
 
-        {/* Barras de Métricas */}
+        {/* Histórico Temporal (CPU, RAM, Temperatura) */}
         <div className="rounded border border-[#22262a] bg-[#0b0c0e] p-2 sm:col-span-6">
-          <div className="mb-0.5 font-mono text-[10px] font-semibold text-[#8e9297] uppercase">
-            Recursos &amp; Temperatura
+          <div className="mb-0.5 flex items-center justify-between font-mono text-[10px] font-semibold text-[#8e9297] uppercase">
+            <span>Recursos &amp; Temperatura ({period})</span>
+            <span className="text-[9px] font-normal text-[#5794f2]">Histórico</span>
           </div>
-          <EChart option={barsOption} height={105} />
+          {hasHistory ? (
+            <EChart option={historyOption} height={115} />
+          ) : (
+            <div className="flex h-[115px] items-center justify-center font-mono text-[10px] text-[#8e9297]">
+              {sensorsQuery.isLoading || cpuSeriesQuery.isLoading
+                ? 'Carregando histórico...'
+                : 'Sem amostras históricas neste período'}
+            </div>
+          )}
         </div>
       </div>
 
