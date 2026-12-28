@@ -461,12 +461,6 @@ interface DeviceGrafanaCardProps {
   onOpenDevice: (deviceId: string) => void;
 }
 
-function formatAxisTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-}
-
 function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardProps) {
   const name = displayName(device);
   const cpu = getCpu(device);
@@ -644,20 +638,15 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
     const memPts = memSeriesQuery.data ?? [];
     const tempPts = tempSeriesQuery.data ?? [];
 
-    const basePts = cpuPts.length >= memPts.length
-      ? (cpuPts.length >= tempPts.length ? cpuPts : tempPts)
-      : (memPts.length >= tempPts.length ? memPts : tempPts);
+    const toSeries = (pts: TelemetryPoint[]) =>
+      pts
+        .filter((p) => p.value != null && !Number.isNaN(Date.parse(p.timestampUtc)))
+        .map((p) => [Date.parse(p.timestampUtc), Number((p.value ?? 0).toFixed(1))] as [number, number])
+        .sort((a, b) => a[0] - b[0]);
 
-    const labels = basePts.map((p) => formatAxisTime(p.timestampUtc));
-
-    const toVal = (p: TelemetryPoint | undefined) => {
-      const v = p?.value;
-      return v != null ? Number(v.toFixed(1)) : null;
-    };
-
-    const cpuData = cpuPts.map(toVal);
-    const memData = memPts.map(toVal);
-    const tempData = tempPts.map(toVal);
+    const cpuData = toSeries(cpuPts);
+    const memData = toSeries(memPts);
+    const tempData = toSeries(tempPts);
 
     return {
       backgroundColor: 'transparent',
@@ -675,11 +664,17 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
         textStyle: { color: '#8e9297', fontSize: 9 },
       },
       xAxis: {
-        type: 'category',
+        type: 'time',
         boundaryGap: false,
-        data: labels,
         axisLine: { lineStyle: { color: '#2c3235' } },
-        axisLabel: { color: '#8e9297', fontSize: 9 },
+        axisLabel: {
+          color: '#8e9297',
+          fontSize: 9,
+          formatter: (val: number) => {
+            const d = new Date(val);
+            return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+          },
+        },
       },
       yAxis: {
         type: 'value',
@@ -693,6 +688,7 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
           name: 'CPU %',
           type: 'line',
           smooth: true,
+          connectNulls: true,
           showSymbol: false,
           lineStyle: { width: 1.5, color: '#5794f2' },
           areaStyle: { color: 'rgba(87,148,242,0.16)' },
@@ -702,6 +698,7 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
           name: 'RAM %',
           type: 'line',
           smooth: true,
+          connectNulls: true,
           showSymbol: false,
           lineStyle: { width: 1.5, color: '#b877d9' },
           areaStyle: { color: 'rgba(184,119,217,0.14)' },
@@ -711,6 +708,7 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
           name: 'Temp °C',
           type: 'line',
           smooth: true,
+          connectNulls: true,
           showSymbol: false,
           lineStyle: { width: 1.5, color: '#ff9830' },
           areaStyle: { color: 'rgba(255,152,48,0.12)' },
