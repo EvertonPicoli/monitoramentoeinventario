@@ -22,20 +22,19 @@ interface UseWebRtcRemoteOptions {
   connection: HubConnection | null;
   sessionId: string | null;
   enabled?: boolean;
-  onRemoteStream?: (stream: MediaStream) => void;
   onVideoFrame?: (jpegData: ArrayBuffer) => void;
 }
 
 /**
- * Gerencia a negociação WebRTC P2P direta (técnico <-> agente) usando o SignalR
- * apenas para sinalização. Se o agente não suportar WebRTC ou o firewall bloquear P2P,
- * cai automaticamente para o modo 'fallback' (SignalR/JPEG atual) sem interromper a sessão.
+ * Gerencia a negociação WebRTC P2P direta (técnico <-> agente) via DataChannels
+ * ("infrawatch-input" + "infrawatch-video"), usando o SignalR apenas para sinalização.
+ * Se o agente não suportar WebRTC ou o firewall bloquear P2P/TURN, cai automaticamente
+ * para o modo 'fallback' (SignalR/JPEG) sem interromper a sessão.
  */
 export function useWebRtcRemote({
   connection,
   sessionId,
   enabled = true,
-  onRemoteStream,
   onVideoFrame,
 }: UseWebRtcRemoteOptions) {
   const [state, setState] = useState<WebRtcConnectionState>('idle');
@@ -160,13 +159,6 @@ export function useWebRtcRemote({
           }
         };
 
-        pc.ontrack = (event) => {
-          const stream = event.streams[0];
-          if (stream && onRemoteStream) {
-            onRemoteStream(stream);
-          }
-        };
-
         pc.onicecandidate = (event) => {
           if (!event.candidate || cancelled) return;
           void connection.invoke('SendWebRtcSignal', {
@@ -204,7 +196,7 @@ export function useWebRtcRemote({
           }
         }, 15000);
 
-        const offer = await pc.createOffer({ offerToReceiveVideo: true });
+        const offer = await pc.createOffer();
         if (cancelled) return;
         await pc.setLocalDescription(offer);
 
@@ -225,7 +217,7 @@ export function useWebRtcRemote({
       connection.off('ReceiveWebRtcSignal', handleSignal);
       cleanup();
     };
-  }, [cleanup, connection, enabled, onRemoteStream, sessionId]);
+  }, [cleanup, connection, enabled, onVideoFrame, sessionId]);
 
   return {
     webRtcState: state,
