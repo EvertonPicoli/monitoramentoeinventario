@@ -312,12 +312,16 @@ public sealed class WindowsScreenCapture : IDisposable
                 {
                     EnsureScaledBuffersLocked(targetWidth, targetHeight);
 
-                    var desiredInterpolation = quality >= 75
-                        ? InterpolationMode.Bilinear
-                        : InterpolationMode.Low;
-                    if (_scaledGraphics!.InterpolationMode != desiredInterpolation)
+                    if (_scaledGraphics!.CompositingMode != CompositingMode.SourceCopy)
                     {
-                        _scaledGraphics.InterpolationMode = desiredInterpolation;
+                        _scaledGraphics.CompositingMode = CompositingMode.SourceCopy;
+                        _scaledGraphics.CompositingQuality = CompositingQuality.HighSpeed;
+                        _scaledGraphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+                    }
+
+                    if (_scaledGraphics.InterpolationMode != InterpolationMode.NearestNeighbor)
+                    {
+                        _scaledGraphics.InterpolationMode = InterpolationMode.NearestNeighbor;
                     }
 
                     _scaledGraphics.DrawImage(_rawBitmap!, 0, 0, targetWidth, targetHeight);
@@ -502,12 +506,16 @@ public sealed class WindowsScreenCapture : IDisposable
 
                     EnsureScaledBuffersLocked(scaledWidth, scaledHeight);
 
-                    var desiredInterpolation = quality >= 75
-                        ? InterpolationMode.Bilinear
-                        : InterpolationMode.Low;
-                    if (_scaledGraphics!.InterpolationMode != desiredInterpolation)
+                    if (_scaledGraphics!.CompositingMode != CompositingMode.SourceCopy)
                     {
-                        _scaledGraphics.InterpolationMode = desiredInterpolation;
+                        _scaledGraphics.CompositingMode = CompositingMode.SourceCopy;
+                        _scaledGraphics.CompositingQuality = CompositingQuality.HighSpeed;
+                        _scaledGraphics.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+                    }
+
+                    if (_scaledGraphics.InterpolationMode != InterpolationMode.NearestNeighbor)
+                    {
+                        _scaledGraphics.InterpolationMode = InterpolationMode.NearestNeighbor;
                     }
 
                     _scaledGraphics.DrawImage(_rawBitmap!, 0, 0, scaledWidth, scaledHeight);
