@@ -8,37 +8,37 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    @apply bg-[#f6f8fb] text-[#182433] dark:bg-[#151f2c] dark:text-[#eef1f4];
   }
 
   * {
-    @apply border-slate-200 dark:border-slate-800;
+    @apply border-[#dce1e7] dark:border-[#243044];
   }
 }
 
 @layer components {
   .iw-card {
-    @apply rounded-xl border border-slate-200/90 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900;
+    @apply rounded-md border border-[#dce1e7] bg-white shadow-card transition-shadow hover:shadow-card-hover dark:border-[#243044] dark:bg-[#1b2434];
   }
 
   .iw-input {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-brand-400;
+    @apply w-full rounded border border-[#dce1e7] bg-white px-3 py-1.5 text-sm text-[#182433] placeholder:text-[#86919e] focus:border-[#0054a6] focus:outline-none focus:ring-2 focus:ring-[#0054a6]/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-[#243044] dark:bg-[#151f2c] dark:text-[#eef1f4] dark:placeholder:text-[#667382] dark:focus:border-[#4299e1];
   }
 
   .iw-label {
-    @apply mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400;
+    @apply mb-1 block text-xs font-semibold text-[#182433] dark:text-[#d8dee6];
   }
 
   .iw-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/30 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded bg-[#0054a6] px-4 py-1.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#00478e] focus:outline-none focus:ring-2 focus:ring-[#0054a6]/30 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .iw-btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-400/20 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700;
+    @apply inline-flex items-center justify-center gap-2 rounded border border-[#dce1e7] bg-white px-4 py-1.5 text-sm font-medium text-[#182433] shadow-sm transition hover:bg-[#f6f8fb] focus:outline-none focus:ring-2 focus:ring-[#0054a6]/15 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#243044] dark:bg-[#1b2434] dark:text-[#eef1f4] dark:hover:bg-[#243044];
   }
 
   .iw-btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500/30 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded bg-[#d63939] px-4 py-1.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#b82d2d] focus:outline-none focus:ring-2 focus:ring-[#d63939]/30 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .tabular-nums {
