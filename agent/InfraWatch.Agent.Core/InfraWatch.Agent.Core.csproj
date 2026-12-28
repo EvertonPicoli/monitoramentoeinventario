@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>InfraWatch.Agent.Core</RootNamespace>
     <AssemblyName>InfraWatch.Agent.Core</AssemblyName>
+    <Version>1.0.48</Version>
   </PropertyGroup>
 
   <ItemGroup>
