@@ -8,6 +8,7 @@ import {
   Cpu,
   Flame,
   HardDrive,
+  LayoutGrid,
   MemoryStick,
   Monitor,
   MonitorPlay,
@@ -25,6 +26,7 @@ import {
   HierarchyBreadcrumb,
   type CompanyCardItem,
 } from '@/components/hierarchy/CompanySelectorGrid';
+import { GrafanaNocPanel } from '@/components/GrafanaNocPanel';
 import type { Company, DeviceSummary, PagedResult } from '@/types/api';
 
 type StatusFilter = 'all' | 'Online' | 'Offline' | 'Alert';
@@ -64,6 +66,7 @@ export function MonitoringPage() {
   const [activeCompanyId, setActiveCompanyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [viewMode, setViewMode] = useState<'grafana' | 'standard'>('grafana');
 
   useEffect(() => {
     setActiveCompanyId(null);
@@ -290,10 +293,40 @@ export function MonitoringPage() {
             backLabel="Voltar às Empresas"
             onBack={handleBackToCompanies}
             rightSlot={
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {statusCounts.online} online · {statusCounts.all}{' '}
-                {statusCounts.all === 1 ? 'computador' : 'computadores'}
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grafana')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition',
+                      viewMode === 'grafana'
+                        ? 'bg-[#141619] text-[#73bf69] shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                    )}
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    Grafana / NOC
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('standard')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition',
+                      viewMode === 'standard'
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                    )}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    Padrão
+                  </button>
+                </div>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {statusCounts.online} online · {statusCounts.all}{' '}
+                  {statusCounts.all === 1 ? 'computador' : 'computadores'}
+                </span>
+              </div>
             }
           />
 
@@ -355,6 +388,12 @@ export function MonitoringPage() {
                   : 'Nenhum equipamento corresponde aos filtros aplicados.'
               }
               icon={<Activity className="h-6 w-6" />}
+            />
+          ) : viewMode === 'grafana' ? (
+            <GrafanaNocPanel
+              companyName={activeCompany?.name ?? 'Empresa'}
+              devices={filteredDevices}
+              onOpenDevice={(id) => navigate(`/devices/${id}`)}
             />
           ) : (
             <>
