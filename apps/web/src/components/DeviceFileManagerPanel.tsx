@@ -86,6 +86,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [drives, setDrives] = useState<string[]>(['C:\\']);
   const [transferProgress, setTransferProgress] = useState<{ label: string; percent: number } | null>(null);
 
   const loadDirectory = useCallback(
@@ -124,7 +125,24 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
 
   useEffect(() => {
     void loadDirectory('C:\\');
-  }, [loadDirectory]);
+    void (async () => {
+      try {
+        const res = await runPowerShellAndWait(
+          deviceId,
+          "Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path $_.Root } | Select-Object -ExpandProperty Root | ConvertTo-Json -Compress",
+          20_000
+        );
+        const raw = (res.stdOut ?? '').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const list = (Array.isArray(parsed) ? parsed : [parsed]).filter((d): d is string => typeof d === 'string' && d.length > 0);
+          if (list.length > 0) setDrives(list);
+        }
+      } catch {
+        // Mantém fallback ['C:\\'] caso falhe a detecção de unidades
+      }
+    })();
+  }, [deviceId, loadDirectory]);
 
   const handleNavigate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -298,7 +316,7 @@ export function DeviceFileManagerPanel({ deviceId, deviceName }: DeviceFileManag
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {['C:\\', 'D:\\', 'E:\\'].map((drive) => (
+          {drives.map((drive) => (
             <button
               key={drive}
               type="button"
