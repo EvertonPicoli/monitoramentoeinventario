@@ -33,14 +33,8 @@ internal static class Program
                 if (!args.Any(a => string.Equals(a, "--confirmed", StringComparison.OrdinalIgnoreCase)))
                 {
                     ApplicationConfiguration.Initialize();
-                    var confirm = MessageBox.Show(
-                        "Deseja realmente abrir um chamado?",
-                        "Abrir Chamado — Suporte TI",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question,
-                        MessageBoxDefaultButton.Button2);
-
-                    if (confirm != DialogResult.Yes)
+                    using var requestForm = new SupportRequestForm();
+                    if (requestForm.ShowDialog() != DialogResult.OK)
                     {
                         return 0;
                     }
@@ -70,14 +64,8 @@ internal static class Program
 
     internal static void LaunchSupportChatWindow()
     {
-        var confirm = MessageBox.Show(
-            "Deseja realmente abrir um chamado?",
-            "Abrir Chamado — Suporte TI",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2);
-
-        if (confirm != DialogResult.Yes)
+        using var requestForm = new SupportRequestForm();
+        if (requestForm.ShowDialog() != DialogResult.OK)
         {
             return;
         }
