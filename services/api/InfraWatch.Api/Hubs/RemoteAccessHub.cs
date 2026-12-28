@@ -596,8 +596,14 @@ public sealed class RemoteAccessHub(
             !string.IsNullOrWhiteSpace(turnUser) &&
             !string.IsNullOrWhiteSpace(turnPass))
         {
+            var turnHost = turnUrl.Split(':')[0];
             servers.Add(new WebRtcIceServerDto(
-                Urls: new[] { $"turn:{turnUrl}?transport=udp", $"turn:{turnUrl}?transport=tcp" },
+                Urls: new[]
+                {
+                    $"turn:{turnUrl}?transport=udp",
+                    $"turn:{turnUrl}?transport=tcp",
+                    $"turn:{turnHost}:443?transport=tcp"
+                },
                 Username: turnUser,
                 Credential: turnPass));
             logger.LogInformation("WebRTC GetIceServers: retornando STUN + TURN ({TurnUrl}).", turnUrl);
