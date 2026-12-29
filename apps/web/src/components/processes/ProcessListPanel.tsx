@@ -25,7 +25,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldQuestion,
+  Sparkles,
   Terminal,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { cn, formatBytes, formatDateTime, formatPercent, formatRelativeTime } from '@/lib/format';
@@ -232,6 +234,9 @@ export function ProcessListPanel({ deviceId }: ProcessListPanelProps) {
   const [scanError, setScanError] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatusText, setScanStatusText] = useState<string>('');
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<{ provider: string; analysis: string; analyzedAtUtc: string } | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState<number>(0);
   const cancelScanRef = useRef(false);
 
@@ -920,6 +925,40 @@ export function ProcessListPanel({ deviceId }: ProcessListPanelProps) {
 
           <button
             type="button"
+            disabled={isAnalyzingAi || processes.length === 0}
+            onClick={() => {
+              void (async () => {
+                setIsAnalyzingAi(true);
+                setAiError(null);
+                try {
+                  const procLines = processes
+                    .slice(0, 80)
+                    .map((p) => `[PROC] PID=${p.pid} Name=${p.name} CPU=${p.cpuPercent ?? 0}% RAM=${Math.round((p.workingSetBytes ?? 0) / 1048576)}MB Path=${p.executablePath || 'N/A'}`);
+                  const connLines = connections
+                    .filter((c) => c.remoteAddress && c.remoteAddress !== '127.0.0.1' && c.remoteAddress !== '::1' && c.remoteAddress !== '0.0.0.0')
+                    .slice(0, 100)
+                    .map((c) => `[NET] ${c.protocol} ${c.localAddress}:${c.localPort} -> ${c.remoteAddress}:${c.remotePort} State=${c.state} PID=${c.pid} Proc=${c.processName || 'N/A'}`);
+                  const snapshotText = [...procLines, ...connLines].join('\n');
+                  const res = await api.post<{ provider: string; analysis: string; analyzedAtUtc: string }>(
+                    '/api/v1/ai-knowledge/analyze-processes',
+                    { deviceId, snapshotText }
+                  );
+                  setAiAnalysis(res);
+                } catch (err) {
+                  setAiError(err instanceof Error ? err.message : 'Não foi possível analisar processos e conexões com IA.');
+                } finally {
+                  setIsAnalyzingAi(false);
+                }
+              })();
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+          >
+            {isAnalyzingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {isAnalyzingAi ? 'Analisando com IA...' : 'Analisar com IA'}
+          </button>
+
+          <button
+            type="button"
             onClick={() => void processesQuery.refetch()}
             disabled={processesQuery.isFetching}
             className="iw-btn-secondary inline-flex h-9 items-center gap-1.5 px-3 text-xs"
@@ -929,6 +968,37 @@ export function ProcessListPanel({ deviceId }: ProcessListPanelProps) {
           </button>
         </div>
       </div>
+
+      {aiError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          {aiError}
+        </div>
+      )}
+
+      {aiAnalysis && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-800/70 dark:bg-indigo-950/30">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-900 dark:text-indigo-200">
+              <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              Análise de Segurança (Processos &amp; Conexões) — {aiAnalysis.provider}
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiAnalysis(null)}
+              className="rounded p-1 text-indigo-500 hover:bg-indigo-100 dark:hover:bg-indigo-900/50"
+              title="Fechar relatório"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <pre className="max-h-[380px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-white/80 p-3 font-sans text-xs leading-relaxed text-slate-800 dark:bg-slate-900/80 dark:text-slate-200">
+            {aiAnalysis.analysis}
+          </pre>
+          <p className="mt-2 text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+            Este relatório foi salvo automaticamente na base de conhecimento (RAG) para aprendizado contínuo.
+          </p>
+        </div>
+      )}
 
       {/* Loading em andamento durante a análise completa no VirusTotal */}
       {isScanning && (() => {
