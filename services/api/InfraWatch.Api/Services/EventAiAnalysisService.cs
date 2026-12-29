@@ -165,6 +165,57 @@ public sealed class EventAiAnalysisService(
                     $"Fallback para o motor local: a IA externa ({settings.Provider}) retornou uma resposta fora do formato esperado.");
             }
 
+            var resolutionSteps = (parsed.ResolutionSteps ?? [])
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .Take(8)
+                .ToList();
+
+            var preventionTips = (parsed.PreventionTips ?? [])
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .Take(6)
+                .ToList();
+
+            try
+            {
+                var patternKey = $"event:{ev.Source}:{ev.EventCode?.ToString() ?? "na"}".Trim().ToLowerInvariant();
+                if (patternKey.Length > 200) patternKey = patternKey[..200];
+
+                var exists = await db.KnowledgeCases
+                    .AsNoTracking()
+                    .AnyAsync(k => k.PatternKey == patternKey && k.TenantId == ev.TenantId, ct);
+
+                if (!exists && resolutionSteps.Count > 0)
+                {
+                    var title = string.IsNullOrWhiteSpace(ev.Title) ? $"{ev.Source} (ID {ev.EventCode})" : ev.Title;
+                    var summary = parsed.Summary.Trim();
+                    var rootCause = parsed.ProbableRootCause.Trim();
+                    var solutionText = string.Join("\n", resolutionSteps.Select((s, i) => $"{i + 1}. {s}"));
+                    var keywords = $"{ev.Source} {ev.EventCode} {ev.Category}".Trim();
+
+                    db.KnowledgeCases.Add(new KnowledgeCase
+                    {
+                        TenantId = ev.TenantId,
+                        PatternKey = patternKey,
+                        SourceType = "Event",
+                        Title = title.Length > 240 ? title[..240] : title,
+                        SymptomsSummary = summary.Length > 2000 ? summary[..2000] : summary,
+                        RootCause = rootCause.Length > 2000 ? rootCause[..2000] : rootCause,
+                        ResolutionSteps = solutionText.Length > 4000 ? solutionText[..4000] : solutionText,
+                        Keywords = keywords.Length > 600 ? keywords[..600] : keywords,
+                        ConfidenceScore = 75.0,
+                        TimesSuggested = 1,
+                        CreatedByUserName = $"IA ({settings.Provider}/{settings.Model})"
+                    });
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+            catch (Exception kbEx)
+            {
+                logger.LogDebug(kbEx, "Não foi possível salvar análise do evento {EventId} na base de conhecimento.", ev.Id);
+            }
+
             return new EventAiAnalysisDto(
                 EventId: ev.Id,
                 UsedExternalAi: true,
@@ -172,16 +223,8 @@ public sealed class EventAiAnalysisService(
                 Summary: parsed.Summary.Trim(),
                 ProbableRootCause: parsed.ProbableRootCause.Trim(),
                 ImpactAssessment: parsed.ImpactAssessment.Trim(),
-                ResolutionSteps: (parsed.ResolutionSteps ?? [])
-                    .Where(s => !string.IsNullOrWhiteSpace(s))
-                    .Select(s => s.Trim())
-                    .Take(8)
-                    .ToList(),
-                PreventionTips: (parsed.PreventionTips ?? [])
-                    .Where(s => !string.IsNullOrWhiteSpace(s))
-                    .Select(s => s.Trim())
-                    .Take(6)
-                    .ToList(),
+                ResolutionSteps: resolutionSteps,
+                PreventionTips: preventionTips,
                 Notice: null,
                 AnalyzedAtUtc: DateTimeOffset.UtcNow);
         }
