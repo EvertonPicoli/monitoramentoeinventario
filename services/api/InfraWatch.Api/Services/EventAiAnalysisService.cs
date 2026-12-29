@@ -186,7 +186,7 @@ public sealed class EventAiAnalysisService(
             return BuildLocalAnalysis(
                 ev,
                 device,
-                $"Fallback para o motor local: não foi possível concluir a consulta ao provedor {settings.Provider} ({ex.GetType().Name}).");
+                $"Fallback para o motor local: não foi possível concluir a consulta ao provedor {settings.Provider} ({ex.Message}).");
         }
     }
 
@@ -283,9 +283,14 @@ public sealed class EventAiAnalysisService(
         };
 
         using var response = await client.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
-
         var body = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errDetail = TryExtractErrorMessage(body);
+            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase}){(string.IsNullOrWhiteSpace(errDetail) ? "" : $": {errDetail}")}");
+        }
+
         using var doc = JsonDocument.Parse(body);
 
         if (doc.RootElement.TryGetProperty("candidates", out var candidates) &&
@@ -304,6 +309,37 @@ public sealed class EventAiAnalysisService(
         }
 
         return string.Empty;
+    }
+
+    private static string? TryExtractErrorMessage(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var errEl))
+            {
+                if (errEl.ValueKind == JsonValueKind.Object &&
+                    errEl.TryGetProperty("message", out var msgEl) &&
+                    msgEl.ValueKind == JsonValueKind.String)
+                {
+                    var msg = msgEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(msg))
+                        return msg.Length > 180 ? msg[..180] + "..." : msg;
+                }
+                if (errEl.ValueKind == JsonValueKind.String)
+                {
+                    var msg = errEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(msg))
+                        return msg.Length > 180 ? msg[..180] + "..." : msg;
+                }
+            }
+        }
+        catch
+        {
+            // Ignora corpo não-JSON
+        }
+        return null;
     }
 
     private async Task<string> CallOpenAiCompatibleAsync(
@@ -347,9 +383,14 @@ public sealed class EventAiAnalysisService(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
         using var response = await client.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
-
         var body = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errDetail = TryExtractErrorMessage(body);
+            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase}){(string.IsNullOrWhiteSpace(errDetail) ? "" : $": {errDetail}")}");
+        }
+
         using var doc = JsonDocument.Parse(body);
 
         if (doc.RootElement.TryGetProperty("choices", out var choices) &&
