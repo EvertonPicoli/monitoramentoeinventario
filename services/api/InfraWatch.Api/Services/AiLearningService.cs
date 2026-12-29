@@ -879,35 +879,52 @@ public sealed class AiLearningService(
                     if (string.IsNullOrWhiteSpace(cfg.ApiKey))
                         return (null, "Chave de API para Gemini não configurada; utilizado Motor Interno Offline.");
 
-                    var model = string.IsNullOrWhiteSpace(cfg.Model) ? "gemini-3.5-flash-lite" : cfg.Model.Trim();
+                    var primaryModel = string.IsNullOrWhiteSpace(cfg.Model) ? "gemini-3.5-flash-lite" : cfg.Model.Trim();
                     var baseEndpoint = string.IsNullOrWhiteSpace(cfg.Endpoint)
                         ? "https://generativelanguage.googleapis.com"
                         : cfg.Endpoint.Trim().TrimEnd('/');
-                    var url = baseEndpoint.Contains(":generateContent", StringComparison.OrdinalIgnoreCase)
-                        ? baseEndpoint
-                        : $"{baseEndpoint}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
 
-                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                    req.Headers.TryAddWithoutValidation("x-goog-api-key", cfg.ApiKey);
-                    req.Content = new StringContent(JsonSerializer.Serialize(new
+                    var candidates = baseEndpoint.Contains(":generateContent", StringComparison.OrdinalIgnoreCase)
+                        ? new[] { primaryModel }
+                        : new[] { primaryModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro" }
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+
+                    var bodyJson = JsonSerializer.Serialize(new
                     {
                         contents = new[]
                         {
                             new { parts = new[] { new { text = $"{systemPrompt}\n\n{userPrompt}" } } }
                         }
-                    }), Encoding.UTF8, "application/json");
+                    });
 
-                    using var resp = await client.SendAsync(req, ct);
-                    if (!resp.IsSuccessStatusCode)
+                    var lastStatus = 0;
+                    foreach (var model in candidates)
                     {
-                        return (null, $"Gemini retornou HTTP {(int)resp.StatusCode}; fallback automático para o Motor Interno Offline.");
+                        var url = baseEndpoint.Contains(":generateContent", StringComparison.OrdinalIgnoreCase)
+                            ? baseEndpoint
+                            : $"{baseEndpoint}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+
+                        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+                        req.Headers.TryAddWithoutValidation("x-goog-api-key", cfg.ApiKey);
+                        req.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+
+                        using var resp = await client.SendAsync(req, ct);
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                            var text = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                            if (!string.IsNullOrWhiteSpace(text))
+                                return (text, model == primaryModel ? null : $"Gemini ({primaryModel}) indisponível; resposta obtida via {model}.");
+                            return (null, "Gemini retornou resposta vazia; fallback automático para o Motor Interno Offline.");
+                        }
+
+                        lastStatus = (int)resp.StatusCode;
+                        if (lastStatus is not (503 or 429 or 404))
+                            return (null, $"Gemini retornou HTTP {lastStatus}; fallback automático para o Motor Interno Offline.");
                     }
 
-                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-                    var text = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                    return string.IsNullOrWhiteSpace(text)
-                        ? (null, "Gemini retornou resposta vazia; fallback automático para o Motor Interno Offline.")
-                        : (text, null);
+                    return (null, $"Gemini retornou HTTP {lastStatus}; fallback automático para o Motor Interno Offline.");
                 }
 
                 default:
