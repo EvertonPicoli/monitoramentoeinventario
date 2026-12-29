@@ -847,6 +847,10 @@ export interface SettingsListResponse {
 
 export interface PlatformSettings {
   retentionTelemetryDays: number;
+  retentionHostMetricsDays: number;
+  retentionInterfaceMetricsDays: number;
+  retentionInventorySnapshotsDays: number;
+  retentionAlertsDays: number;
   retentionEventsDays: number;
   retentionAuditDays: number;
   offlineThresholdSeconds: number;

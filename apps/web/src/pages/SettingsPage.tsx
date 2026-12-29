@@ -29,6 +29,10 @@ import type {
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   retentionTelemetryDays: 90,
+  retentionHostMetricsDays: 15,
+  retentionInterfaceMetricsDays: 15,
+  retentionInventorySnapshotsDays: 90,
+  retentionAlertsDays: 90,
   retentionEventsDays: 60,
   retentionAuditDays: 365,
   offlineThresholdSeconds: 180,
@@ -159,6 +163,10 @@ export function SettingsPage() {
     const map = new Map(items.map((item) => [item.key, item.value]));
     setSettings((prev) => ({
       retentionTelemetryDays: Number(map.get('retention.telemetry_days')) || prev.retentionTelemetryDays,
+      retentionHostMetricsDays: Number(map.get('retention.host_metrics_raw_days')) || prev.retentionHostMetricsDays,
+      retentionInterfaceMetricsDays: Number(map.get('retention.interface_metrics_raw_days')) || prev.retentionInterfaceMetricsDays,
+      retentionInventorySnapshotsDays: Number(map.get('retention.inventory_snapshots_days')) || prev.retentionInventorySnapshotsDays,
+      retentionAlertsDays: Number(map.get('retention.alerts_days')) || prev.retentionAlertsDays,
       retentionEventsDays: Number(map.get('retention.events_days')) || prev.retentionEventsDays,
       retentionAuditDays: Number(map.get('retention.audit_days')) || prev.retentionAuditDays,
       offlineThresholdSeconds: Number(map.get('monitoring.offline_threshold_seconds')) || prev.offlineThresholdSeconds,
@@ -177,6 +185,10 @@ export function SettingsPage() {
     mutationFn: async () => {
       const payloads = [
         { key: 'retention.telemetry_days', value: String(settings.retentionTelemetryDays), category: 'Retention' },
+        { key: 'retention.host_metrics_raw_days', value: String(settings.retentionHostMetricsDays), category: 'Retention' },
+        { key: 'retention.interface_metrics_raw_days', value: String(settings.retentionInterfaceMetricsDays), category: 'Retention' },
+        { key: 'retention.inventory_snapshots_days', value: String(settings.retentionInventorySnapshotsDays), category: 'Retention' },
+        { key: 'retention.alerts_days', value: String(settings.retentionAlertsDays), category: 'Retention' },
         { key: 'retention.events_days', value: String(settings.retentionEventsDays), category: 'Retention' },
         { key: 'retention.audit_days', value: String(settings.retentionAuditDays), category: 'Retention' },
         {
@@ -583,39 +595,82 @@ export function SettingsPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <label className="iw-label">Retenção Telemetria (dias)</label>
-            <input
-              type="number"
-              min={7}
-              max={3650}
-              className="iw-input font-mono"
-              value={settings.retentionTelemetryDays}
-              onChange={(e) => setSettings((s) => ({ ...s, retentionTelemetryDays: Number(e.target.value) }))}
-            />
+        <div className="space-y-2.5">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            Tempo de Retenção por Tipo de Informação (Banco de Dados)
           </div>
-          <div>
-            <label className="iw-label">Retenção Eventos (dias)</label>
-            <input
-              type="number"
-              min={7}
-              max={3650}
-              className="iw-input font-mono"
-              value={settings.retentionEventsDays}
-              onChange={(e) => setSettings((s) => ({ ...s, retentionEventsDays: Number(e.target.value) }))}
-            />
-          </div>
-          <div>
-            <label className="iw-label">Retenção Auditoria (dias)</label>
-            <input
-              type="number"
-              min={30}
-              max={3650}
-              className="iw-input font-mono"
-              value={settings.retentionAuditDays}
-              onChange={(e) => setSettings((s) => ({ ...s, retentionAuditDays: Number(e.target.value) }))}
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {[
+              {
+                label: 'Amostras de Métricas (metric_samples)',
+                desc: 'Histórico de sensores, CPU, RAM, disco e temperatura.',
+                value: settings.retentionTelemetryDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionTelemetryDays: v })),
+              },
+              {
+                label: 'Métricas Brutas do Host (host_metrics_raw)',
+                desc: 'Coletas detalhadas em alta frequência por computador.',
+                value: settings.retentionHostMetricsDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionHostMetricsDays: v })),
+              },
+              {
+                label: 'Métricas de Rede (interface_metrics_raw)',
+                desc: 'Tráfego de download/upload por interface de rede.',
+                value: settings.retentionInterfaceMetricsDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionInterfaceMetricsDays: v })),
+              },
+              {
+                label: 'Snapshots de Inventário (asset_inventory_snapshots)',
+                desc: 'Fotos históricas de hardware e software instalado.',
+                value: settings.retentionInventorySnapshotsDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionInventorySnapshotsDays: v })),
+              },
+              {
+                label: 'Alertas (alert_events)',
+                desc: 'Histórico de alertas disparados e resolvidos.',
+                value: settings.retentionAlertsDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionAlertsDays: v })),
+              },
+              {
+                label: 'Eventos do Windows (events)',
+                desc: 'Logs coletados do Visualizador de Eventos.',
+                value: settings.retentionEventsDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionEventsDays: v })),
+              },
+              {
+                label: 'Logs de Auditoria (audit_logs)',
+                desc: 'Ações administrativas, logins e alterações de configuração.',
+                value: settings.retentionAuditDays,
+                onChange: (v: number) => setSettings((s) => ({ ...s, retentionAuditDays: v })),
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50"
+              >
+                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {item.label}
+                </label>
+                <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  {item.desc}
+                </p>
+                <select
+                  className="iw-input font-mono text-xs"
+                  value={item.value}
+                  onChange={(e) => item.onChange(Number(e.target.value))}
+                >
+                  <option value={7}>7 dias</option>
+                  <option value={15}>15 dias</option>
+                  <option value={30}>30 dias (1 mês)</option>
+                  <option value={60}>60 dias (2 meses)</option>
+                  <option value={90}>90 dias (3 meses)</option>
+                  <option value={180}>180 dias (6 meses)</option>
+                  <option value={365}>365 dias (1 ano)</option>
+                  <option value={730}>730 dias (2 anos)</option>
+                  <option value={1825}>1825 dias (5 anos)</option>
+                </select>
+              </div>
+            ))}
           </div>
         </div>
 
