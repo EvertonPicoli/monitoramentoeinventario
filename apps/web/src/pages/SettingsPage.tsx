@@ -422,6 +422,7 @@ export function SettingsPage() {
 
       {/* Inteligência Artificial (Análise de Eventos) */}
       <form
+        autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault();
           saveAiConfigMutation.mutate();
@@ -446,11 +447,6 @@ export function SettingsPage() {
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Configurada
-                {aiConfigQuery.data.maskedKey && (
-                  <span className="font-mono text-[11px] opacity-85">
-                    ({aiConfigQuery.data.maskedKey})
-                  </span>
-                )}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -492,28 +488,54 @@ export function SettingsPage() {
 
           <div>
             <label htmlFor="ai-model" className="iw-label">
-              Modelo (opcional)
+              Modelo
             </label>
-            <input
+            <select
               id="ai-model"
-              type="text"
+              name="ai-model-select"
               value={aiModel}
               onChange={(e) => setAiModel(e.target.value)}
-              placeholder={`Ex.: ${aiModelPlaceholder}`}
               className="iw-input font-mono text-xs"
-            />
+            >
+              <option value="">Padrão recomendado ({aiModelPlaceholder})</option>
+              {aiProvider === 'Gemini' && (
+                <>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Recomendado)</option>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                  <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                </>
+              )}
+              {aiProvider === 'OpenAI' && (
+                <>
+                  <option value="gpt-4o-mini">gpt-4o-mini (Recomendado)</option>
+                  <option value="gpt-4o">gpt-4o</option>
+                  <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                  <option value="gpt-4.1">gpt-4.1</option>
+                </>
+              )}
+              {aiProvider === 'Grok' && (
+                <>
+                  <option value="grok-3-mini">grok-3-mini (Recomendado)</option>
+                  <option value="grok-3">grok-3</option>
+                  <option value="grok-2-latest">grok-2-latest</option>
+                </>
+              )}
+            </select>
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="flex-1">
+        <div className="space-y-3">
+          <div>
             <label htmlFor="ai-api-key" className="iw-label">
               API Key do Provedor
             </label>
             <input
               id="ai-api-key"
+              name="ai-provider-api-key"
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
+              data-lpignore="true"
               value={aiApiKey}
               onChange={(e) => setAiApiKey(e.target.value)}
               placeholder={
@@ -525,14 +547,16 @@ export function SettingsPage() {
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={saveAiConfigMutation.isPending}
-            className="iw-btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-xs font-semibold"
-          >
-            <Save className="h-4 w-4" />
-            {saveAiConfigMutation.isPending ? 'Salvando...' : 'Salvar Configuração de IA'}
-          </button>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saveAiConfigMutation.isPending}
+              className="iw-btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-xs font-semibold"
+            >
+              <Save className="h-4 w-4" />
+              {saveAiConfigMutation.isPending ? 'Salvando...' : 'Salvar Configuração de IA'}
+            </button>
+          </div>
         </div>
       </form>
 
