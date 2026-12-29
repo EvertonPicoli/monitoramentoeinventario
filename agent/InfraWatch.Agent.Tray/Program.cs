@@ -26,6 +26,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => LogTrayException("ThreadException", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => LogTrayException("UnhandledException", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogTrayException("UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
+
         if (args.Length > 0)
         {
             if (args.Any(a => string.Equals(a, "--open-chat", StringComparison.OrdinalIgnoreCase)))
@@ -66,6 +75,24 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.Run(new TrayApplicationContext());
         return 0;
+    }
+
+    private static void LogTrayException(string source, Exception? ex)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InfraWatch");
+            Directory.CreateDirectory(dir);
+            var logPath = Path.Combine(dir, "tray-error.log");
+            var line = $"[{DateTimeOffset.Now:O}] [{source}] {ex}\r\n";
+            File.AppendAllText(logPath, line, Encoding.UTF8);
+        }
+        catch
+        {
+            // Evita falha secundária ao registrar log
+        }
     }
 
     private static SupportChatForm? _activeSupportChatForm;
