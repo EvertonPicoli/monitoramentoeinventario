@@ -224,7 +224,7 @@ public sealed class AiKnowledgeController(
 
         if (string.Equals(settings.Provider, "Gemini", StringComparison.OrdinalIgnoreCase))
         {
-            var candidates = new[] { settings.Model, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro" }
+            var candidates = new[] { settings.Model, "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash" }
                 .Where(m => !string.IsNullOrWhiteSpace(m))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -242,9 +242,10 @@ public sealed class AiKnowledgeController(
                     Content = new StringContent(bodyJson, System.Text.Encoding.UTF8, "application/json")
                 };
                 using var resp = await client.SendAsync(req, ct);
+                var respBody = await resp.Content.ReadAsStringAsync(ct);
                 if (resp.IsSuccessStatusCode)
                 {
-                    using var doc = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                    using var doc = System.Text.Json.JsonDocument.Parse(respBody);
                     if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
                     {
                         analysisText = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
@@ -254,7 +255,7 @@ public sealed class AiKnowledgeController(
                 }
                 else
                 {
-                    lastError = $"HTTP {(int)resp.StatusCode}";
+                    lastError = $"HTTP {(int)resp.StatusCode} ({model})";
                     if ((int)resp.StatusCode is not (503 or 429 or 404))
                         break;
                 }
