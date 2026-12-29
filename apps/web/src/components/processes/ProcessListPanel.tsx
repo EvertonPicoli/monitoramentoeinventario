@@ -940,7 +940,7 @@ export function ProcessListPanel({ deviceId }: ProcessListPanelProps) {
                     .map((c) => `[NET] ${c.protocol} ${c.localAddress}:${c.localPort} -> ${c.remoteAddress}:${c.remotePort} State=${c.state} PID=${c.pid} Proc=${c.processName || 'N/A'}`);
                   const snapshotText = [...procLines, ...connLines].join('\n');
                   const res = await api.post<{ provider: string; analysis: string; analyzedAtUtc: string }>(
-                    '/api/v1/ai-knowledge/analyze-processes',
+                    '/api/v1/ai/analyze-processes',
                     { deviceId, snapshotText }
                   );
                   setAiAnalysis(res);
