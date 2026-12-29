@@ -868,7 +868,7 @@ public sealed class AiLearningService(
                     if (string.IsNullOrWhiteSpace(cfg.ApiKey))
                         return (null, "Chave de API para Gemini não configurada; utilizado Motor Interno Offline.");
 
-                    var model = string.IsNullOrWhiteSpace(cfg.Model) ? "gemini-2.0-flash" : cfg.Model;
+                    var model = string.IsNullOrWhiteSpace(cfg.Model) ? "gemini-3.5-flash-lite" : cfg.Model;
                     var url = string.IsNullOrWhiteSpace(cfg.Endpoint)
                         ? $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                         : cfg.Endpoint;

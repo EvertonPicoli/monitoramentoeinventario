@@ -53,7 +53,7 @@ public sealed class AiOptions
     public string OpenAiApiKey { get; set; } = string.Empty;
     public string OpenAiModel { get; set; } = "gpt-4o-mini";
     public string GeminiApiKey { get; set; } = string.Empty;
-    public string GeminiModel { get; set; } = "gemini-1.5-flash";
+    public string GeminiModel { get; set; } = "gemini-3.5-flash-lite";
     public string GrokApiKey { get; set; } = string.Empty;
     public string GrokModel { get; set; } = "grok-2-latest";
     public string AnthropicApiKey { get; set; } = string.Empty;

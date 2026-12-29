@@ -62,7 +62,7 @@ public sealed class EventAiAnalysisService(
     {
         "OpenAI" => "gpt-4o-mini",
         "Grok" => "grok-2-latest",
-        _ => "gemini-2.5-flash"
+        _ => "gemini-3.5-flash-lite"
     };
 
     public static string? MaskApiKey(string? apiKey)
