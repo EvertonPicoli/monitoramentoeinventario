@@ -676,25 +676,36 @@ public sealed class AiLearningService(
 
     public async Task<AiProviderConfig> GetProviderConfigAsync(CancellationToken ct = default)
     {
-        var keys = new[] { SettingProviderKey, SettingEndpointKey, SettingModelKey, SettingApiKeyKey };
+        var keys = new[]
+        {
+            SettingProviderKey, SettingEndpointKey, SettingModelKey, SettingApiKeyKey,
+            EventAiAnalysisService.ProviderSettingKey,
+            EventAiAnalysisService.ModelSettingKey,
+            EventAiAnalysisService.ApiKeySettingKey
+        };
         var settings = await db.SystemSettings
             .AsNoTracking()
             .Where(s => keys.Contains(s.Key))
             .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase, ct);
 
-        var rawProvider = settings.TryGetValue(SettingProviderKey, out var p) ? p : "None";
+        string? Pick(string primary, string fallback) =>
+            settings.TryGetValue(primary, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim()
+            : settings.TryGetValue(fallback, out var f) && !string.IsNullOrWhiteSpace(f) ? f.Trim()
+            : null;
+
+        var rawProvider = Pick(SettingProviderKey, EventAiAnalysisService.ProviderSettingKey) ?? "None";
         if (!TryNormalizeProvider(rawProvider, out var canonicalProvider))
             canonicalProvider = "None";
 
         settings.TryGetValue(SettingEndpointKey, out var endpoint);
-        settings.TryGetValue(SettingModelKey, out var model);
-        settings.TryGetValue(SettingApiKeyKey, out var apiKey);
+        var model = Pick(SettingModelKey, EventAiAnalysisService.ModelSettingKey);
+        var apiKey = Pick(SettingApiKeyKey, EventAiAnalysisService.ApiKeySettingKey);
 
         return new AiProviderConfig(
             canonicalProvider,
             string.IsNullOrWhiteSpace(endpoint) ? null : endpoint.Trim(),
-            string.IsNullOrWhiteSpace(model) ? null : model.Trim(),
-            string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim());
+            model,
+            apiKey);
     }
 
     public static async Task ValidateProviderEndpointAsync(string provider, string? endpoint, CancellationToken ct)

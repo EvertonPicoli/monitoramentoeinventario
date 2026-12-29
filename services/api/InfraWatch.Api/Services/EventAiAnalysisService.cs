@@ -79,25 +79,35 @@ public sealed class EventAiAnalysisService(
 
     public async Task<AiResolvedSettings> ResolveSettingsAsync(CancellationToken ct = default)
     {
-        var keys = new[] { ProviderSettingKey, ApiKeySettingKey, ModelSettingKey };
+        var keys = new[]
+        {
+            ProviderSettingKey, ApiKeySettingKey, ModelSettingKey,
+            AiLearningService.SettingProviderKey,
+            AiLearningService.SettingApiKeyKey,
+            AiLearningService.SettingModelKey
+        };
         var dbSettings = await db.SystemSettings
             .AsNoTracking()
             .Where(s => keys.Contains(s.Key))
             .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase, ct);
 
-        var rawProvider = dbSettings.TryGetValue(ProviderSettingKey, out var dbProvider) && !string.IsNullOrWhiteSpace(dbProvider)
-            ? dbProvider
-            : configuration[ProviderSettingKey];
+        string? Pick(string primary, string fallback) =>
+            dbSettings.TryGetValue(primary, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim()
+            : dbSettings.TryGetValue(fallback, out var f) && !string.IsNullOrWhiteSpace(f) ? f.Trim()
+            : null;
+
+        var rawProvider = Pick(ProviderSettingKey, AiLearningService.SettingProviderKey)
+            ?? configuration[ProviderSettingKey];
         var provider = NormalizeProvider(rawProvider);
 
-        var rawModel = dbSettings.TryGetValue(ModelSettingKey, out var dbModel) && !string.IsNullOrWhiteSpace(dbModel)
-            ? dbModel.Trim()
-            : configuration[ModelSettingKey]?.Trim();
+        var rawModel = Pick(ModelSettingKey, AiLearningService.SettingModelKey)
+            ?? configuration[ModelSettingKey]?.Trim();
         var model = string.IsNullOrWhiteSpace(rawModel) ? GetDefaultModel(provider) : rawModel;
 
-        if (dbSettings.TryGetValue(ApiKeySettingKey, out var dbKey) && !string.IsNullOrWhiteSpace(dbKey))
+        var dbKey = Pick(ApiKeySettingKey, AiLearningService.SettingApiKeyKey);
+        if (!string.IsNullOrWhiteSpace(dbKey))
         {
-            return new AiResolvedSettings(provider, model, dbKey.Trim(), "Database");
+            return new AiResolvedSettings(provider, model, dbKey, "Database");
         }
 
         var envKey = configuration[ApiKeySettingKey];
