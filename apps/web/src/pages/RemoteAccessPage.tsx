@@ -633,8 +633,11 @@ export function RemoteAccessPage() {
       if (frame.timestampUtc) {
         const parsed = Date.parse(frame.timestampUtc);
         if (!Number.isNaN(parsed)) {
-          const diff = Math.max(0, Math.min(9999, Date.now() - parsed));
-          latestLatencyMsRef.current = Math.round(diff);
+          const diff = Date.now() - parsed;
+          // Ignora divergência de relógio entre máquinas (> 2000 ms) para não exibir 9999 ms falso
+          if (diff >= 0 && diff <= 2000) {
+            latestLatencyMsRef.current = Math.round(diff);
+          }
         }
       }
 
