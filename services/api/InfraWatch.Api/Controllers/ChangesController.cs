@@ -44,7 +44,7 @@ public sealed class ChangesController(
             {
                 c.Id,
                 c.DeviceId,
-                DeviceHostname = c.Device != null ? c.Device.Hostname : null,
+                DeviceHostname = c.Device != null ? (c.Device.DisplayName != null && c.Device.DisplayName != "" ? c.Device.DisplayName : c.Device.Hostname) : null,
                 c.Status,
                 c.Reason,
                 c.Summary,
@@ -94,7 +94,7 @@ public sealed class ChangesController(
         {
             change.Id,
             change.DeviceId,
-            DeviceHostname = change.Device?.Hostname,
+            DeviceHostname = change.Device != null ? (string.IsNullOrWhiteSpace(change.Device.DisplayName) ? change.Device.Hostname : change.Device.DisplayName) : null,
             change.Status,
             change.Reason,
             change.Summary,

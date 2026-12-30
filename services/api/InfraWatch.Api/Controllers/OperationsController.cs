@@ -94,7 +94,7 @@ public sealed class OperationsController(
             {
                 e.Id,
                 e.DeviceId,
-                DeviceHostname = e.Device != null ? e.Device.Hostname : null,
+                DeviceHostname = e.Device != null ? (e.Device.DisplayName != null && e.Device.DisplayName != "" ? e.Device.DisplayName : e.Device.Hostname) : null,
                 DeviceDisplayName = e.Device != null ? e.Device.DisplayName : null,
                 e.Channel,
                 e.Source,
@@ -319,7 +319,7 @@ public sealed class OperationsController(
             {
                 f.Id,
                 f.DeviceId,
-                DeviceHostname = f.Device != null ? f.Device.Hostname : null,
+                DeviceHostname = f.Device != null ? (f.Device.DisplayName != null && f.Device.DisplayName != "" ? f.Device.DisplayName : f.Device.Hostname) : null,
                 DeviceDisplayName = f.Device != null ? f.Device.DisplayName : null,
                 f.Category,
                 f.RuleCode,
@@ -426,7 +426,7 @@ public sealed class OperationsController(
             {
                 m.Id,
                 m.DeviceId,
-                DeviceHostname = m.Device != null ? m.Device.Hostname : null,
+                DeviceHostname = m.Device != null ? (m.Device.DisplayName != null && m.Device.DisplayName != "" ? m.Device.DisplayName : m.Device.Hostname) : null,
                 DeviceDisplayName = m.Device != null ? m.Device.DisplayName : null,
                 m.MaintenanceType,
                 m.Title,
@@ -499,7 +499,7 @@ public sealed class OperationsController(
             {
                 w.Id,
                 w.DeviceId,
-                DeviceHostname = w.Device != null ? w.Device.Hostname : null,
+                DeviceHostname = w.Device != null ? (w.Device.DisplayName != null && w.Device.DisplayName != "" ? w.Device.DisplayName : w.Device.Hostname) : null,
                 DeviceDisplayName = w.Device != null ? w.Device.DisplayName : null,
                 w.Provider,
                 w.ContractNumber,
@@ -533,7 +533,7 @@ public sealed class OperationsController(
             {
                 r.Id,
                 r.DeviceId,
-                DeviceHostname = r.Device != null ? r.Device.Hostname : null,
+                DeviceHostname = r.Device != null ? (r.Device.DisplayName != null && r.Device.DisplayName != "" ? r.Device.DisplayName : r.Device.Hostname) : null,
                 DeviceDisplayName = r.Device != null ? r.Device.DisplayName : null,
                 r.RoleName,
                 r.DisplayName,
@@ -573,7 +573,7 @@ public sealed class OperationsController(
             {
                 b.Id,
                 b.DeviceId,
-                DeviceHostname = b.Device != null ? b.Device.Hostname : null,
+                DeviceHostname = b.Device != null ? (b.Device.DisplayName != null && b.Device.DisplayName != "" ? b.Device.DisplayName : b.Device.Hostname) : null,
                 DeviceDisplayName = b.Device != null ? b.Device.DisplayName : null,
                 b.Provider,
                 b.JobName,
@@ -610,7 +610,7 @@ public sealed class OperationsController(
             {
                 a.Id,
                 a.DeviceId,
-                DeviceHostname = a.Device != null ? a.Device.Hostname : null,
+                DeviceHostname = a.Device != null ? (a.Device.DisplayName != null && a.Device.DisplayName != "" ? a.Device.DisplayName : a.Device.Hostname) : null,
                 DeviceDisplayName = a.Device != null ? a.Device.DisplayName : null,
                 CompanyId = a.Device != null ? a.Device.CompanyId : (Guid?)null,
                 CompanyName = a.Device != null && a.Device.Company != null ? a.Device.Company.Name : null,
@@ -700,7 +700,7 @@ public sealed class OperationsController(
         {
             d.Id,
             d.DeviceId,
-            DeviceHostname = d.Device?.Hostname,
+            DeviceHostname = d.Device != null ? (string.IsNullOrWhiteSpace(d.Device.DisplayName) ? d.Device.Hostname : d.Device.DisplayName) : null,
             DeviceDisplayName = d.Device?.DisplayName,
             d.CompanyId,
             d.DiskIndex,
@@ -790,7 +790,7 @@ public sealed class OperationsController(
             {
                 p.DeviceId,
                 p.CompanyId,
-                DeviceHostname = p.Device != null ? p.Device.Hostname : null,
+                DeviceHostname = p.Device != null ? (p.Device.DisplayName != null && p.Device.DisplayName != "" ? p.Device.DisplayName : p.Device.Hostname) : null,
                 DeviceDisplayName = p.Device != null ? p.Device.DisplayName : null,
                 p.TotalProcessCount,
                 p.TotalCpuPercent,

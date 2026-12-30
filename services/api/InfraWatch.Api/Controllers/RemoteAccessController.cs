@@ -107,7 +107,7 @@ public sealed class RemoteAccessController(
             {
                 s.Id,
                 s.DeviceId,
-                DeviceHostname = s.Device != null ? s.Device.Hostname : string.Empty,
+                DeviceHostname = s.Device != null ? (s.Device.DisplayName != null && s.Device.DisplayName != "" ? s.Device.DisplayName : s.Device.Hostname) : string.Empty,
                 s.InitiatedByUserId,
                 s.InitiatedByUserName,
                 s.Status,
@@ -207,7 +207,7 @@ public sealed class RemoteAccessController(
                 {
                     session.Id,
                     session.DeviceId,
-                    DeviceHostname = session.Device?.Hostname,
+                    DeviceHostname = session.Device != null ? (string.IsNullOrWhiteSpace(session.Device.DisplayName) ? session.Device.Hostname : session.Device.DisplayName) : null,
                     Reason = endReason,
                     session.FramesRelayed,
                     session.InputEventsRelayed

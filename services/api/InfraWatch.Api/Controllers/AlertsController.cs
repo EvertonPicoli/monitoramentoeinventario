@@ -47,7 +47,7 @@ public sealed class AlertsController(
             {
                 a.Id,
                 a.DeviceId,
-                DeviceHostname = a.Device != null ? a.Device.Hostname : null,
+                DeviceHostname = a.Device != null ? (a.Device.DisplayName != null && a.Device.DisplayName != "" ? a.Device.DisplayName : a.Device.Hostname) : null,
                 a.SensorId,
                 a.Title,
                 a.Message,
