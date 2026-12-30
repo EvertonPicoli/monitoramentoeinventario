@@ -123,8 +123,10 @@ public sealed class DevicesController(
                                 s.SensorType == SensorType.Temperature &&
                                 s.LastAvailabilityState == SensorAvailabilityState.Available &&
                                 s.LastNumericValue != null &&
-                                s.LastNumericValue > -40 &&
-                                s.LastNumericValue < 150)
+                                s.LastNumericValue > 0 &&
+                                s.LastNumericValue < 105 &&
+                                !(s.Name.Contains("Temperature #") &&
+                                  (s.Name.Contains("ITE") || s.Name.Contains("NCT") || s.Name.Contains("F718") || s.Name.Contains("IT8"))))
                     .Max(s => s.LastNumericValue),
                 d.LastHealthScore,
                 d.LastComplianceScore,
