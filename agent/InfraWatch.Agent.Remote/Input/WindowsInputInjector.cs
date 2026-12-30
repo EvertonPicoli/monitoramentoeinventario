@@ -236,8 +236,7 @@ public sealed class WindowsInputInjector
                     CreateKeyboardInput(VkLMenu, isKeyUp: true));
 
             case "ctrlaltdel":
-                _logger?.LogInformation("Atalho Ctrl+Alt+Del (SAS) não pode ser sintetizado via SendInput por restrição de segurança do Windows.");
-                return false;
+                return TrySendSas();
 
             default:
                 _logger?.LogWarning("SpecialKey não suportada: {SpecialKey}", specialKey);
@@ -319,6 +318,45 @@ public sealed class WindowsInputInjector
         };
     }
 
+    private bool TrySendSas()
+    {
+        try
+        {
+            SendSAS(asUser: false);
+            _logger?.LogInformation("Ctrl+Alt+Del (SAS) enviado via sas.dll SendSAS(false).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Falha ao chamar SendSAS(false). Verifique se SoftwareSASGeneration está habilitado e se o serviço roda como SYSTEM.");
+            return false;
+        }
+    }
+
+    private void AttachToInputDesktop()
+    {
+        nint hDesk = nint.Zero;
+        try
+        {
+            hDesk = OpenInputDesktop(0, false, 0x01FF);
+            if (hDesk != nint.Zero)
+            {
+                SetThreadDesktop(hDesk);
+            }
+        }
+        catch
+        {
+            // Mantém desktop atual se não for possível alternar
+        }
+        finally
+        {
+            if (hDesk != nint.Zero)
+            {
+                CloseDesktop(hDesk);
+            }
+        }
+    }
+
     private bool SendInputs(params INPUT[] inputs)
     {
         if (inputs.Length == 0)
@@ -326,6 +364,7 @@ public sealed class WindowsInputInjector
             return true;
         }
 
+        AttachToInputDesktop();
         var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
         if (sent == 0)
         {
@@ -336,6 +375,20 @@ public sealed class WindowsInputInjector
 
         return sent == inputs.Length;
     }
+
+    [DllImport("sas.dll")]
+    private static extern void SendSAS([MarshalAs(UnmanagedType.Bool)] bool asUser);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint OpenInputDesktop(uint dwFlags, [MarshalAs(UnmanagedType.Bool)] bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetThreadDesktop(nint hDesktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseDesktop(nint hDesktop);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, [In] INPUT[] pInputs, int cbSize);
