@@ -520,10 +520,16 @@ function DeviceGrafanaCard({ device, period, onOpenDevice }: DeviceGrafanaCardPr
     [sensors]
   );
 
+  const isValidTempSensor = (s: SensorNode) =>
+    (s.sensorType === 'Temperature' || s.category === 'Thermal') &&
+    !( /temperature #/i.test(s.name) && /(ite|nct|f718|it8)/i.test(s.name) );
+
   const tempSensor = useMemo(
     () =>
-      pickSensor((s) => (s.sensorType === 'Temperature' || s.category === 'Thermal') && s.lastNumericValue != null) ||
-      pickSensor((s) => s.sensorType === 'Temperature' || s.category === 'Thermal'),
+      pickSensor((s) => isValidTempSensor(s) && /cpu package|core average|tctl|tdie/i.test(s.name) && s.lastNumericValue != null) ||
+      pickSensor((s) => isValidTempSensor(s) && /gpu core|nvidia|rtx|radeon/i.test(s.name) && s.lastNumericValue != null) ||
+      pickSensor((s) => isValidTempSensor(s) && s.lastNumericValue != null && s.lastNumericValue > 0 && s.lastNumericValue < 105) ||
+      pickSensor((s) => isValidTempSensor(s)),
     [sensors]
   );
 
