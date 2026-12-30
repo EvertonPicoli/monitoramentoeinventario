@@ -41,7 +41,7 @@ public sealed class WindowsScreenCapture : IDisposable
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
-    private const double KeepAliveIntervalSeconds = 1.5;
+    private const double KeepAliveIntervalSeconds = 5.0;
     private const double MonitorCacheTtlSeconds = 2.0;
 
     private static readonly nint DpiAwarenessContextPerMonitorAwareV2 = new(-4);
