@@ -58,6 +58,8 @@ public sealed class WindowsSecurityCollector : ISecurityCollector
 
     private (bool? Enabled, string? Product, bool? UpToDate) ReadDefenderOrSecurityCenter(Dictionary<string, string> additional)
     {
+        (bool? Enabled, string? Product, bool? UpToDate) defenderFallback = (null, null, null);
+
         // 1. Tenta consultar Microsoft Defender via WMI (somente leitura)
         try
         {
@@ -95,7 +97,12 @@ public sealed class WindowsSecurityCollector : ISecurityCollector
                         }
                     }
 
-                    return (avEnabled, "Microsoft Defender Antivirus", upToDate);
+                    if (avEnabled == true)
+                    {
+                        return (true, "Microsoft Defender Antivirus", upToDate);
+                    }
+
+                    defenderFallback = (avEnabled, "Microsoft Defender Antivirus", upToDate);
                 }
             }
         }
@@ -105,7 +112,8 @@ public sealed class WindowsSecurityCollector : ISecurityCollector
             _logger.LogDebug(ex, "WMI MSFT_MpComputerStatus indisponível.");
         }
 
-        // 2. Fallback: SecurityCenter2 (estações Windows)
+        // 2. SecurityCenter2 (verifica todos os antivírus registrados, ex.: Kaspersky, ESET, Bitdefender, etc.)
+        (bool? Enabled, string? Product, bool? UpToDate) firstSecurityCenterAv = (null, null, null);
         try
         {
             var scope = new ManagementScope(@"root\SecurityCenter2");
@@ -126,9 +134,18 @@ public sealed class WindowsSecurityCollector : ISecurityCollector
                         // Byte 1 (0x00FF00): 0x10 ou 0x11 indica ativo; Byte 2 (0x0000FF): 0x00 indica atualizado
                         var enabled = ((state >> 12) & 0xF) is 1;
                         var upToDate = (state & 0xFF) == 0;
-                        return (enabled, name ?? "Antivirus", upToDate);
+                        if (enabled)
+                        {
+                            return (true, name ?? "Antivirus", upToDate);
+                        }
+                        firstSecurityCenterAv = firstSecurityCenterAv.Product is null
+                            ? (enabled, name ?? "Antivirus", upToDate)
+                            : firstSecurityCenterAv;
                     }
-                    return (null, name, null);
+                    else if (firstSecurityCenterAv.Product is null && !string.IsNullOrWhiteSpace(name))
+                    {
+                        firstSecurityCenterAv = (null, name, null);
+                    }
                 }
             }
         }
@@ -137,7 +154,10 @@ public sealed class WindowsSecurityCollector : ISecurityCollector
             _logger.LogDebug(ex, "WMI SecurityCenter2 indisponível.");
         }
 
-        return (null, null, null);
+        if (defenderFallback.Product is not null)
+            return defenderFallback;
+
+        return firstSecurityCenterAv;
     }
 
     private static (bool? Domain, bool? Private, bool? Public) ReadFirewallProfiles()
